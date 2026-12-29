@@ -31,6 +31,11 @@ struct Config {
     int write_buffer = 0;          // entries; 0 = every store waits for its own miss
     bool write_allocate = false;   // a write miss loads the line
     bool shared_l2 = false;        // instructions and data use one L2 (its size from dcache)
+    // out-of-order core only
+    int width = 1;                 // instructions fetched, issued, written back and committed per cycle
+    int rob_size = 64, rs_size = 16;
+    int mem_ports = 1, mshrs = 8;  // loads started per cycle, outstanding load misses
+    int load_cycles = 2;           // a load that hits: address, then L1
 };
 
 struct Stats {

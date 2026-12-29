@@ -21,7 +21,9 @@ for src in build/riscv-tests/isa/rv32ui/*.S build/riscv-tests/isa/rv32um/*.S; do
     if asm -Itests/env -Ibuild/riscv-tests/isa/macros/scalar "$src" -o build/isa/$name \
        && ./rvsim --check build/isa/$name >/dev/null 2>build/isa/$name.log \
        && ./rvsim --check --no-predictor build/isa/$name >/dev/null 2>>build/isa/$name.log \
-       && ./rvsim --check --write-buffer 4 --write-allocate --shared-l2 build/isa/$name >/dev/null 2>>build/isa/$name.log; then
+       && ./rvsim --check --write-buffer 4 --write-allocate --shared-l2 build/isa/$name >/dev/null 2>>build/isa/$name.log \
+       && ./rvsim --check --ooo build/isa/$name >/dev/null 2>>build/isa/$name.log \
+       && ./rvsim --check --ooo --width 4 --write-buffer 8 build/isa/$name >/dev/null 2>>build/isa/$name.log; then
         pass=$((pass+1))
     else
         fail=$((fail+1)); echo "FAIL $name: $(cat build/isa/$name.log 2>/dev/null)"
@@ -53,6 +55,8 @@ ${CXX:-c++} -std=c++20 -O2 tests/random.cpp -o build/random 2>build/random.log |
 ./build/random || fail=$((fail+1))
 ${CXX:-c++} -std=c++20 -O2 tests/cache.cpp -o build/cachetest
 ./build/cachetest || fail=$((fail+1))
+${CXX:-c++} -std=c++20 -O2 tests/ooo_timing.cpp -o build/ooo_timing
+./build/ooo_timing || fail=$((fail+1))
 
 for src in programs/*.c; do
     n=$(basename "$src" .c)
@@ -66,6 +70,10 @@ for src in programs/*.c; do
         else echo "FAIL $n -$opt: $(cat build/$n.log)"; fail=$((fail+1)); fi
         ./rvsim --check --stats --write-buffer 8 --write-allocate --shared-l2 build/$n-$opt.elf >/dev/null 2>build/$n.log \
             || { echo "FAIL $n -$opt with the new options: $(cat build/$n.log)"; fail=$((fail+1)); }
+        for core in "--ooo" "--ooo --width 4 --write-buffer 8 --write-allocate"; do
+            ./rvsim --check --stats $core build/$n-$opt.elf >/dev/null 2>build/$n.log \
+                || { echo "FAIL $n -$opt $core: $(cat build/$n.log)"; fail=$((fail+1)); }
+        done
     done
 done
 [ $fail -eq 0 ] && echo PASS

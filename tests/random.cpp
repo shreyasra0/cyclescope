@@ -5,6 +5,7 @@
 #include <random>
 #include <vector>
 #include "../src/cpu.hpp"
+#include "../src/ooo.hpp"
 #include "../src/pipeline.hpp"
 
 static std::vector<uint32_t> make(std::mt19937& g) {
@@ -75,5 +76,40 @@ int main() {
             }
         }
     }
-    std::printf("random programs: %d passed in 5 configurations\n", programs);
+    std::printf("random programs: %d passed on the pipeline in 5 configurations\n", programs);
+
+    Config narrow, wide, cramped = tiny;
+    wide.width = 4; wide.mem_ports = 2; wide.write_buffer = 8; wide.write_allocate = true;
+    cramped.width = 2; cramped.rob_size = 4; cramped.rs_size = 2; cramped.mshrs = 1; cramped.write_buffer = 1;
+    const Config cores[] = {narrow, wide, cramped};
+    std::mt19937 h(2);
+    for (int n = 0; n < programs; n++) {
+        const auto code = make(h);
+        for (const Config& cfg : cores) {
+            Cpu ref;
+            OutOfOrder core(cfg);
+            for (size_t k = 0; k < code.size(); k++) {
+                ref.mem.store(0x10000 + 4 * k, 4, code[k]);
+                core.mem.store(0x10000 + 4 * k, 4, code[k]);
+            }
+            ref.reset(0x10000);
+            bool ok = true;
+            core.on_commit = [&](const Commit& c) {
+                if (c.pc != ref.pc) ok = false;
+                ref.step();
+                if (c.rd && c.value != ref.reg(c.rd)) ok = false;
+            };
+            core.run(0x10000, 1'000'000);
+            for (uint32_t a = 0x40000; a < 0x40200; a += 4) ok = ok && ref.mem.load(a, 4) == core.mem.load(a, 4);
+            uint64_t sum = 0;
+            for (uint64_t v : core.st.slots) sum += v;
+            // the last cycle stops counting at the exit instruction
+            const uint64_t all = core.st.cycles * cfg.width;
+            if (!ok || !ref.exited || sum > all || sum + cfg.width <= all || core.st.instructions != ref.instructions) {
+                std::printf("FAIL random program %d on the out-of-order core\n", n);
+                return 1;
+            }
+        }
+    }
+    std::printf("random programs: %d passed on the out-of-order core in 3 configurations\n", programs);
 }

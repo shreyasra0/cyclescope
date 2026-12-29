@@ -4,8 +4,8 @@ A RISC-V (RV32IM) processor simulator. Goal: run a C program on a chosen hardwar
 show where the cycles go.
 
 ## Status
-Done: the single-cycle reference and a five-stage pipeline with caches and branch prediction.
-Next: the out-of-order core, then the cache replacement study.
+Done: the single-cycle reference, a five-stage pipeline, and an out-of-order core.
+Next: a load-store queue with speculative loads, then the cache replacement study.
 
 ## The model
 * Five stages (IF ID EX MEM WB) with forwarding; one stall after a load whose value is used at once.
@@ -28,6 +28,21 @@ Next: the out-of-order core, then the cache replacement study.
 The default caches are very small, so programs spend much of their time on data misses. Try
 `--l1 32 --l2 256`. Cycle counts are for comparing designs, not for predicting a real chip.
 
+## The out-of-order core (`--ooo`)
+* Tomasulo's algorithm with a reorder buffer: issue, execute, write result, commit.
+* Registers are renamed to reorder buffer entries. A station is held until the result is written.
+* Fetch, one decode cycle, then issue. What is produced in one cycle is used from the next.
+* A wrong branch guess is repaired when the branch executes; fetch restarts the next cycle.
+  The predictor is trained then too, including by branches that are later squashed.
+* `--width` sets fetch, issue, result bus and commit, and the number of arithmetic units.
+  Multiply is pipelined; divide is not. Cache misses overlap, up to `--mshrs` for loads.
+* Loads wait until every older store has committed. Stores access the cache at commit.
+* Cycle accounting is by commit slot: an unused slot is charged to whatever is holding up the
+  oldest instruction, so "waiting on execution" includes dependences.
+
+Defaults: width 1, 64-entry reorder buffer, 16 reservation stations, 1 load per cycle,
+8 miss registers, 2 cycles for a load that hits.
+
 ## Build and test
 Needs a C++20 compiler, make, git, and a RISC-V C compiler: either clang with lld, or Zig,
 installed locally with `make zig` (needs Python 3).
@@ -45,6 +60,8 @@ installed locally with `make zig` (needs Python 3).
 * Hand-computed cycle counts for small cases (`tests/timing`).
 * 1000 random programs in 5 hardware settings, compared with the reference.
 * The cache options (`tests/cache.cpp`).
+* The out-of-order core: the official tests and C programs against the reference, 1000 more
+  random programs, and hand-worked schedules (`tests/ooo_timing.cpp`).
 * Each C program, at -O0 and -O2, against the native build.
 
 ## Not supported

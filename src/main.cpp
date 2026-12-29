@@ -4,6 +4,7 @@
 #include <string>
 #include "cpu.hpp"
 #include "elf.hpp"
+#include "ooo.hpp"
 #include "pipeline.hpp"
 #include "report.hpp"
 
@@ -21,11 +22,52 @@ static const char* kUsage =
     "beyond the lab design (off by default):\n"
     "  --write-buffer N   N-entry store buffer\n"
     "  --write-allocate   a write miss loads the line\n"
-    "  --shared-l2        one L2 for instructions and data\n";
+    "  --shared-l2        one L2 for instructions and data\n"
+    "out-of-order core:\n"
+    "  --ooo              use it instead of the five-stage pipeline\n"
+    "  --width N          instructions per cycle (default 1)\n"
+    "  --rob N --rs N     reorder buffer and reservation station sizes (default 64 and 16)\n"
+    "  --mem-ports N --mshrs N   loads per cycle and outstanding misses (default 1 and 8)\n";
+
+static void print_stats(const Stats& s) {
+    std::printf("cycles %llu\n", (unsigned long long)s.cycles);
+    for (int c = 0; c < kCauses; c++) std::printf("cause%d %llu\n", c, (unsigned long long)s.breakdown[c]);
+}
+static void print_stats(const OooStats& s) {
+    std::printf("cycles %llu\n", (unsigned long long)s.cycles);
+    for (int c = 0; c < oCauses; c++) std::printf("slots%d %llu\n", c, (unsigned long long)s.slots[c]);
+}
+
+// Run a timing model, optionally comparing it with the reference after every instruction.
+template <class Core>
+static int simulate(Core& core, const std::string& path, bool check, bool stats) {
+    const uint32_t entry = load_elf(path, core.mem);
+    Cpu ref;
+    if (check) {
+        ref.reset(load_elf(path, ref.mem));
+        core.on_commit = [&](const Commit& c) {
+            const uint32_t expected_pc = ref.pc;
+            ref.step();
+            if (c.pc != expected_pc || (c.rd && c.value != ref.reg(c.rd)))
+                throw std::runtime_error("differs from the reference at pc " + std::to_string(expected_pc));
+        };
+    }
+    core.run(entry);
+    if (check) {
+        bool same = ref.exited && ref.output == core.output && ref.exit_code == core.exit_code;
+        for (unsigned r = 0; r < 32; r++) same = same && ref.reg(r) == core.reg(r);
+        for (uint32_t a = 0; a < ref.mem.size(); a += 4) same = same && ref.mem.load(a, 4) == core.mem.load(a, 4);
+        if (!same) throw std::runtime_error("final state differs from the reference");
+    }
+    std::fwrite(core.output.data(), 1, core.output.size(), stdout);
+    if (stats) print_stats(core.st);
+    else print_report(core.st, load_functions(path));
+    return core.exit_code;
+}
 
 int main(int argc, char** argv) {
     Config cfg;
-    bool check = false, functional = false, stats = false;
+    bool check = false, functional = false, stats = false, ooo = false;
     std::string path;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -43,6 +85,12 @@ int main(int argc, char** argv) {
         else if (a == "--write-buffer") cfg.write_buffer = value(0);
         else if (a == "--write-allocate") cfg.write_allocate = true;
         else if (a == "--shared-l2") cfg.shared_l2 = true;
+        else if (a == "--ooo") ooo = true;
+        else if (a == "--width") cfg.width = value(1);
+        else if (a == "--rob") cfg.rob_size = value(1);
+        else if (a == "--rs") cfg.rs_size = value(1);
+        else if (a == "--mem-ports") cfg.mem_ports = value(1);
+        else if (a == "--mshrs") cfg.mshrs = value(1);
         else if (a == "--l1") cfg.icache.l1_kib = cfg.dcache.l1_kib = value(1);
         else if (a == "--l2") cfg.icache.l2_kib = cfg.dcache.l2_kib = value(1);
         else if (a == "--block") cfg.icache.block = cfg.dcache.block = value(4);
@@ -63,33 +111,12 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "[%llu instructions, exit code %d]\n", (unsigned long long)cpu.instructions, cpu.exit_code);
             return cpu.exit_code;
         }
+        if (ooo) {
+            OutOfOrder core(cfg);
+            return simulate(core, path, check, stats);
+        }
         Pipeline pipe(cfg);
-        const uint32_t entry = load_elf(path, pipe.mem);
-        Cpu ref;
-        if (check) {
-            ref.reset(load_elf(path, ref.mem));
-            pipe.on_commit = [&](const Commit& c) {
-                const uint32_t expected_pc = ref.pc;
-                ref.step();
-                if (c.pc != expected_pc || (c.rd && c.value != ref.reg(c.rd)))
-                    throw std::runtime_error("differs from the reference at pc " + std::to_string(expected_pc));
-            };
-        }
-        pipe.run(entry);
-        if (check) {
-            bool same = ref.exited && ref.output == pipe.output && ref.exit_code == pipe.exit_code;
-            for (unsigned r = 0; r < 32; r++) same = same && ref.reg(r) == pipe.reg(r);
-            for (uint32_t a = 0; a < ref.mem.size(); a += 4) same = same && ref.mem.load(a, 4) == pipe.mem.load(a, 4);
-            if (!same) throw std::runtime_error("final state differs from the reference");
-        }
-        std::fwrite(pipe.output.data(), 1, pipe.output.size(), stdout);
-        if (stats) {
-            std::printf("cycles %llu\n", (unsigned long long)pipe.st.cycles);
-            for (int c = 0; c < kCauses; c++) std::printf("cause%d %llu\n", c, (unsigned long long)pipe.st.breakdown[c]);
-        } else {
-            print_report(pipe.st, load_functions(path));
-        }
-        return pipe.exit_code;
+        return simulate(pipe, path, check, stats);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "rvsim: %s\n", e.what());
         return 1;

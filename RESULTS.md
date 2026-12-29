@@ -4,7 +4,7 @@ Only measured numbers go here. Programs are built at `-O2` with Zig 0.14.1.
 
 **Hardware unless stated:** five-stage pipeline, branch predictor on, 16-byte lines, L1 2-way,
 L2 4-way, separate instruction and data hierarchies, L2 hit +10 cycles, memory +100 cycles,
-no write buffer, no allocation on a write miss.
+no write buffer, no allocation on a write miss (both are now options).
 **Small** = 1 KiB L1, 8 KiB L2 (lab defaults). **Large** = 32 KiB L1, 256 KiB L2.
 
 ## Baseline
@@ -38,20 +38,64 @@ fits in the 256 KiB L2.
 fills the array: 20,000 stores at 100 cycles each. A write miss does not load the line, and
 there is no write buffer, so every store waits for memory.
 
-**Experiments (not run yet).** Add each separately, then both.
+**Experiments.** Large caches, `-O2`; fewer cycles than the baseline.
 
-| Change | My prediction | Measured |
+| Program | Write-allocate | 8-entry write buffer | Both |
+|---|---|---|---|
+| Quicksort | 29.4% | 4.9% | 34.2% |
+| Matrix multiply | 26.7% | 10.2% | 30.1% |
+| Linked list | 51.8% | 3.7% | 55.1% |
+
+**Where write-allocate helps quicksort** (data cache miss cycles):
+
+| Source | Without | With |
 |---|---|---|
-| Write-allocate | | |
-| Write buffer | | |
-| Both | | |
+| The store that fills the array | 2,000,000 | 500,000 |
+| Loads | 616,530 | 151,230 |
 
-**Conclusion.** (after the experiments)
+1. The fill loop misses once per 16-byte line instead of once per 4-byte element.
+2. The filled lines are now in the caches, so later loads find them there instead of in memory.
+
+**Why the write buffer alone does little.** The fill loop issues stores faster than memory
+finishes them, so the buffer fills and the pipeline waits anyway. Its data cache stall turns
+into a "store buffer" stall. With write-allocate, sizes above 4 entries make little difference
+for quicksort (4,425,174 cycles at 4 entries, 4,421,155 at 64).
+
+**Conclusion.** The store cost came mainly from the write-miss policy, not from the lack of a
+buffer.
+
+## Side result: sharing the L2 made no difference here
+
+With the same L2 size, one shared L2 and separate ones gave identical cycle counts on all three
+programs, whose code is tiny. A large change in matrix multiply (30,812,793 to 8,228,733 cycles)
+came from growing the data side of the L2 from 8 to 16 KiB, about the size of one of its
+matrices, and not from sharing.
+
+## Investigation 3: what can out-of-order execution hide?
+
+Cycles. "Lab" = lab cache sizes, no new options. "Large" = 32/256 KiB, write-allocate, 8-entry
+write buffer. Loads wait for all older stores (no speculation yet).
+
+| Program | Caches | Pipeline | Out-of-order, width 1 | Out-of-order, width 4 |
+|---|---|---|---|---|
+| Matrix multiply | Lab | 30,812,793 | 6,767,436 | 6,621,123 |
+| Matrix multiply | Large | 2,981,336 | 2,143,283 | 896,688 |
+| Linked list | Lab | 5,903,063 | 5,738,238 | 5,602,912 |
+| Linked list | Large | 711,974 | 711,810 | 708,462 |
+| Quicksort | Lab | 9,873,844 | 8,390,839 | 6,952,755 |
+| Quicksort | Large | 4,423,589 | 4,771,923 | 3,396,682 |
+
+* **Matrix multiply** gains most. My reading: its load addresses do not depend on earlier loads,
+  so misses can overlap.
+* **Linked list** barely moves: each load needs the address returned by the one before it.
+* **Width-1 out-of-order is slower than the pipeline on quicksort with large caches.** Likely
+  causes are the longer path after a wrong guess and loads waiting for stores; not yet measured
+  separately.
 
 ## Planned investigations
 
 2. **Matrix multiply:** loop order against a bigger cache. Which buys more?
-3. **Linked list against array:** what out-of-order execution can and cannot hide.
+3. **Linked list against array:** the array half of investigation 3.
 4. **Cache replacement:** round-robin, LRU, tree pseudo-LRU, SRRIP, DRRIP and Belady's optimum.
    Needs a non-exclusive L2.
 5. **Load scheduling:** strict order, waiting for store addresses, or speculating.
