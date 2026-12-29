@@ -27,7 +27,8 @@ static const char* kUsage =
     "  --ooo              use it instead of the five-stage pipeline\n"
     "  --width N          instructions per cycle (default 1)\n"
     "  --rob N --rs N     reorder buffer and reservation station sizes (default 64 and 16)\n"
-    "  --mem-ports N --mshrs N   loads per cycle and outstanding misses (default 1 and 8)\n";
+    "  --mem-ports N --mshrs N   loads per cycle and outstanding misses (default 1 and 8)\n"
+    "  --loads strict|wait|speculate   may a load pass an older store? (default strict)\n";
 
 static void print_stats(const Stats& s) {
     std::printf("cycles %llu\n", (unsigned long long)s.cycles);
@@ -91,6 +92,13 @@ int main(int argc, char** argv) {
         else if (a == "--rs") cfg.rs_size = value(1);
         else if (a == "--mem-ports") cfg.mem_ports = value(1);
         else if (a == "--mshrs") cfg.mshrs = value(1);
+        else if (a == "--loads") {
+            const std::string v = i + 1 < argc ? argv[++i] : "";
+            if (v == "strict") cfg.loads = LoadPolicy::Strict;
+            else if (v == "wait") cfg.loads = LoadPolicy::Wait;
+            else if (v == "speculate") cfg.loads = LoadPolicy::Speculate;
+            else { std::fputs(kUsage, stderr); return 2; }
+        }
         else if (a == "--l1") cfg.icache.l1_kib = cfg.dcache.l1_kib = value(1);
         else if (a == "--l2") cfg.icache.l2_kib = cfg.dcache.l2_kib = value(1);
         else if (a == "--block") cfg.icache.block = cfg.dcache.block = value(4);

@@ -23,7 +23,8 @@ for src in build/riscv-tests/isa/rv32ui/*.S build/riscv-tests/isa/rv32um/*.S; do
        && ./rvsim --check --no-predictor build/isa/$name >/dev/null 2>>build/isa/$name.log \
        && ./rvsim --check --write-buffer 4 --write-allocate --shared-l2 build/isa/$name >/dev/null 2>>build/isa/$name.log \
        && ./rvsim --check --ooo build/isa/$name >/dev/null 2>>build/isa/$name.log \
-       && ./rvsim --check --ooo --width 4 --write-buffer 8 build/isa/$name >/dev/null 2>>build/isa/$name.log; then
+       && ./rvsim --check --ooo --width 4 --write-buffer 8 build/isa/$name >/dev/null 2>>build/isa/$name.log \
+       && ./rvsim --check --ooo --width 4 --loads speculate build/isa/$name >/dev/null 2>>build/isa/$name.log; then
         pass=$((pass+1))
     else
         fail=$((fail+1)); echo "FAIL $name: $(cat build/isa/$name.log 2>/dev/null)"
@@ -70,7 +71,7 @@ for src in programs/*.c; do
         else echo "FAIL $n -$opt: $(cat build/$n.log)"; fail=$((fail+1)); fi
         ./rvsim --check --stats --write-buffer 8 --write-allocate --shared-l2 build/$n-$opt.elf >/dev/null 2>build/$n.log \
             || { echo "FAIL $n -$opt with the new options: $(cat build/$n.log)"; fail=$((fail+1)); }
-        for core in "--ooo" "--ooo --width 4 --write-buffer 8 --write-allocate"; do
+        for core in "--ooo" "--ooo --width 4 --write-buffer 8 --write-allocate" "--ooo --width 4 --loads wait" "--ooo --width 4 --loads speculate"; do
             ./rvsim --check --stats $core build/$n-$opt.elf >/dev/null 2>build/$n.log \
                 || { echo "FAIL $n -$opt $core: $(cat build/$n.log)"; fail=$((fail+1)); }
         done

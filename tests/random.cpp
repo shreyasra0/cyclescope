@@ -16,9 +16,10 @@ static std::vector<uint32_t> make(std::mt19937& g) {
     std::vector<uint32_t> code;
     code.push_back(0x00040437);                        // lui s0, 0x40 : data base
     for (uint32_t r = 1; r <= 7; r++) code.push_back(I(g(), 0, 0, r, 0x13));
+    code.push_back(I(0, 8, 0, 9, 0x13));               // addi x9, s0, 0
     const int body = 200;
     for (int k = 0; k < body; k++) {
-        switch (pick(8)) {
+        switch (pick(10)) {
             case 0: code.push_back(R(0, reg(), reg(), pick(8), reg())); break;
             case 1: code.push_back(R(1, reg(), reg(), pick(8), reg())); break;          // mul, div
             case 2: code.push_back(I(g(), reg(), 0, reg(), 0x13)); break;
@@ -29,6 +30,21 @@ static std::vector<uint32_t> make(std::mt19937& g) {
             case 5: { static const int f3[6] = {0, 1, 4, 5, 6, 7};                        // branch 8 ahead
                       code.push_back(reg() << 20 | reg() << 15 | f3[pick(6)] << 12 | 8 << 7 | 0x63); break; }
             case 6: code.push_back(0x0080006F | reg() << 7); break;                       // jal 8 ahead
+            case 8: case 9: {
+                // a load or store whose address is computed just before it, so that it is known late
+                if (pick(2)) code.push_back(R(1, reg(), reg(), pick(2) ? 4 : 0, 9)),      // x9 = slow result
+                             code.push_back(I(0x0C, 9, 7, 9, 0x13));                      // x9 &= 0x3C
+                else code.push_back(I(0x0C, reg(), 7, 9, 0x13));
+                code.push_back(R(0, 8, 9, 0, 9));                                        // x9 += s0
+                const uint32_t o = pick(4);
+                if (pick(2)) {
+                    code.push_back((o >> 5) << 25 | reg() << 20 | 9 << 15 | pick(3) << 12 | (o & 31) << 7 | 0x23);
+                    // often follow with a load whose address (from s0) is ready at once
+                    if (pick(2)) { static const int f3[5] = {0, 1, 2, 4, 5}; code.push_back(I(pick(16), 8, f3[pick(5)], reg(), 0x03)); }
+                }
+                else { static const int f3[5] = {0, 1, 2, 4, 5}; code.push_back(I(o, 9, f3[pick(5)], reg(), 0x03)); }
+                break;
+            }
             case 7: code.push_back(pick(20) ? I(g(), reg(), 0, reg(), 0x13) : 0x0000000F); break;   // fence
         }
     }
@@ -81,7 +97,11 @@ int main() {
     Config narrow, wide, cramped = tiny;
     wide.width = 4; wide.mem_ports = 2; wide.write_buffer = 8; wide.write_allocate = true;
     cramped.width = 2; cramped.rob_size = 4; cramped.rs_size = 2; cramped.mshrs = 1; cramped.write_buffer = 1;
-    const Config cores[] = {narrow, wide, cramped};
+    Config waits = wide, spec = wide, spec_narrow = cramped;
+    waits.loads = LoadPolicy::Wait;
+    spec.loads = spec_narrow.loads = LoadPolicy::Speculate;
+    const Config cores[] = {narrow, wide, cramped, waits, spec, spec_narrow};
+    uint64_t forwarded = 0, redone = 0;
     std::mt19937 h(2);
     for (int n = 0; n < programs; n++) {
         const auto code = make(h);
@@ -100,6 +120,8 @@ int main() {
                 if (c.rd && c.value != ref.reg(c.rd)) ok = false;
             };
             core.run(0x10000, 1'000'000);
+            forwarded += core.st.forwarded_loads;
+            redone += core.st.violations;
             for (uint32_t a = 0x40000; a < 0x40200; a += 4) ok = ok && ref.mem.load(a, 4) == core.mem.load(a, 4);
             uint64_t sum = 0;
             for (uint64_t v : core.st.slots) sum += v;
@@ -111,5 +133,6 @@ int main() {
             }
         }
     }
-    std::printf("random programs: %d passed on the out-of-order core in 3 configurations\n", programs);
+    std::printf("random programs: %d passed on the out-of-order core in 6 configurations (%llu loads forwarded, %llu redone)\n",
+                programs, (unsigned long long)forwarded, (unsigned long long)redone);
 }

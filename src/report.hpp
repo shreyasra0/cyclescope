@@ -66,6 +66,8 @@ inline void print_report(const OooStats& s, const std::vector<std::pair<uint32_t
         if (s.slots[c]) std::printf("  %-22s %5.1f%%\n", kOooName[c], percent(s.slots[c], slots));
     std::printf("\n  branches mispredicted  %llu of %llu (%.1f%%)\n", n(s.branch_mispredicts), n(s.branches), percent(s.branch_mispredicts, s.branches));
     std::printf("  loads that missed L1   %llu of %llu (%.1f%%), including wrong-path loads\n", n(s.load_misses), n(s.loads), percent(s.load_misses, s.loads));
+    std::printf("  loads forwarded        %llu\n", n(s.forwarded_loads));
+    std::printf("  memory order redos     %llu\n", n(s.violations));
     std::printf("  instructions squashed  %llu\n", n(s.squashed));
     std::printf("  issue blocked: reorder buffer full %llu cycles, reservation stations full %llu\n", n(s.rob_full), n(s.rs_full));
     print_functions(s.by_pc, slots, functions, kOooName);

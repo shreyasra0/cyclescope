@@ -2,8 +2,9 @@
 // Out-of-order core: Tomasulo's algorithm with a reorder buffer, in four steps per instruction
 // (issue, execute, write result, commit). Registers are renamed to reorder buffer entries.
 // Branches predict at fetch and recover as soon as they execute: younger instructions are
-// discarded and older ones carry on. Loads wait for every older store to commit (the
-// load-store queue with speculation comes next).
+// discarded and older ones carry on. The loads and stores in the reorder buffer form the
+// load-store queue: stores forward to younger loads and write memory only at commit, and a
+// load may be allowed to run before older store addresses are known (LoadPolicy).
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -20,16 +21,17 @@
 #include "predictor.hpp"
 
 enum OooCause { oUseful, oBranch, oJump, oICache, oExecute, oMulDiv, oLoad, oDCache, oStoreBuf,
-                oSystem, oStart, oCauses };
+                oSystem, oStart, oViolation, oCauses };
 inline const char* kOooName[oCauses] = {"useful work", "branch mispredict", "jump/return redirect",
     "instruction cache", "waiting on execution", "multiply/divide", "load latency (hit)",
-    "data cache miss", "store buffer", "system call/fence", "start-up"};
+    "data cache miss", "store buffer", "system call/fence", "start-up", "memory order redo"};
 
 struct OooStats {
     uint64_t cycles = 0, instructions = 0;
     int width = 1;
     uint64_t branches = 0, branch_mispredicts = 0, jumps = 0, jump_mispredicts = 0;
     uint64_t loads = 0, load_misses = 0, forwarded_loads = 0, squashed = 0;
+    uint64_t violations = 0;                         // speculative loads that had to be redone
     uint64_t rob_full = 0, rs_full = 0;              // cycles issue was blocked by each
     std::array<uint64_t, oCauses> slots{};           // cycles * width commit slots in total
     std::unordered_map<uint32_t, std::array<uint64_t, oCauses>> by_pc;
@@ -40,15 +42,16 @@ struct Times { uint32_t pc; uint64_t issue, execute, write, commit; };
 
 class OutOfOrder {
     static constexpr uint64_t kNone = ~0ull;
-    struct Source { uint64_t tag = kNone; uint32_t value = 0; };
+    struct Source { uint64_t tag = kNone; uint32_t value = 0; uint64_t ready_at = 0; };
     struct Entry {
         uint64_t seq = 0;
         uint32_t pc = 0, predicted = 0;
         Inst in;
         ReturnStack ras;
         Source a, b;
-        bool fault = false, started = false, written = false, missed = false;
-        uint64_t issued = 0, ready_at = 0, execute_at = 0, finish = 0, written_at = 0;
+        bool fault = false, started = false, written = false, missed = false, address_known = false;
+        uint64_t issued = 0, execute_at = 0, finish = 0, written_at = 0, address_at = 0;
+        uint64_t source = kNone;            // load: the store in the queue it took its value from
         uint32_t value = 0, address = 0, store = 0;
         uint64_t store_ready = kNone;       // store without a buffer: when its access ends
         OooCause gap = oExecute;            // why the buffer was empty before this one
@@ -239,25 +242,47 @@ private:
             --bus;
             for (Entry& w : rob_)
                 for (Source* s : {&w.a, &w.b})
-                    if (s->tag == e.seq) { s->tag = kNone; s->value = e.value; w.ready_at = now_ + 1; }
+                    if (s->tag == e.seq) { s->tag = kNone; s->value = e.value; s->ready_at = now_ + 1; }
         }
     }
 
     /* ------------------------------ execute ----------------------------- */
+    bool ready(const Source& s) const { return s.tag == kNone && s.ready_at <= now_; }
     void execute() {
         int alus = cfg_.width, ports = cfg_.mem_ports;
-        bool older_store = false;
+        bool older_store = false, older_barrier = false;
         for (size_t k = 0; k < rob_.size(); k++) {
             Entry& e = rob_[k];
             const Op op = e.in.op;
-            const bool was_older_store = older_store;
-            older_store = older_store || is_store(op) || serializes(op);
-            if (e.started || e.issued >= now_ || e.ready_at > now_ || e.a.tag != kNone || e.b.tag != kNone) continue;
+            const bool had_store = older_store, had_barrier = older_barrier;
+            older_store = older_store || is_store(op);
+            older_barrier = older_barrier || serializes(op);
+            if (e.started || e.issued >= now_) continue;
+            if (is_store(op)) {
+                // the address and the data are separate: the address is often known first
+                if (!e.address_known) {
+                    if (!ready(e.a) || alus == 0) continue;
+                    --alus;
+                    e.address = e.a.value + (uint32_t)e.in.imm;
+                    e.address_known = true;
+                    e.address_at = now_;
+                    e.fault = e.fault || e.address > mem.size() - size_of(op);
+                    squash_wrong_loads(k);   // removes only younger entries
+                }
+                if (!ready(e.b)) continue;
+                e.store = e.b.value;
+                e.started = true;
+                e.execute_at = e.finish = now_;
+                continue;
+            }
+            if (!ready(e.a) || !ready(e.b)) continue;
             const uint32_t a = e.a.value, b = e.b.value, imm = (uint32_t)e.in.imm;
             uint32_t target = e.pc + 4;
             int latency = 1;
             if (is_load(op)) {
-                if (was_older_store || stored_at_ == now_ || ports == 0 || !start_load(e, a + imm, latency)) continue;
+                if (had_barrier || ports == 0) continue;
+                if (cfg_.loads == LoadPolicy::Strict && (had_store || stored_at_ == now_)) continue;
+                if (!start_load(e, k, a + imm, latency)) continue;
                 --ports;
             } else if (is_muldiv(op)) {
                 const bool divide = op >= Op::DIV;
@@ -277,10 +302,6 @@ private:
                     case Op::BEQ: case Op::BNE: case Op::BLT: case Op::BGE: case Op::BLTU: case Op::BGEU:
                         if (branch_taken(op, a, b)) target = e.pc + imm;
                         break;
-                    case Op::SB: case Op::SH: case Op::SW:
-                        e.address = a + imm; e.store = b;
-                        e.fault = e.fault || e.address > mem.size() - size_of(op);
-                        break;
                     case Op::ADDI: case Op::SLTI: case Op::SLTIU: case Op::XORI: case Op::ORI:
                     case Op::ANDI: case Op::SLLI: case Op::SRLI: case Op::SRAI:
                         e.value = alu(op, a, imm); break;
@@ -293,15 +314,40 @@ private:
             if (is_branch(op) || op == Op::JAL || op == Op::JALR) {
                 if (resolve(e, target)) return;     // younger entries are gone
             } else if (target != e.predicted && !serializes(op) && !e.fault) {
-                recover(e, target, oBranch);        // a stale target buffer entry on a non-branch
+                recover(e.seq, target, oBranch);    // a stale target buffer entry on a non-branch
                 return;
             }
         }
     }
-    // Returns false if the load cannot start yet.
-    bool start_load(Entry& e, uint32_t addr, int& latency) {
+    // Returns false if the load cannot start yet. k is its position in the reorder buffer.
+    bool start_load(Entry& e, size_t k, uint32_t addr, int& latency) {
         const int n = size_of(e.in.op);
+        e.address = addr;
         if (addr > mem.size() - n) { e.fault = true; return true; }   // only an error if it commits
+
+        // 1. the older stores still in the queue, youngest first
+        for (size_t j = k; j-- > 0;) {
+            const Entry& s = rob_[j];
+            if (!is_store(s.in.op)) continue;
+            // An address computed this cycle is not visible to the Wait policy yet. A speculating
+            // load must still look at it, because the store has already checked for wrong loads.
+            if (!s.address_known || (cfg_.loads != LoadPolicy::Speculate && s.address_at >= now_)) {
+                if (cfg_.loads == LoadPolicy::Speculate) continue;     // guess that it is elsewhere
+                return false;
+            }
+            const int m = size_of(s.in.op);
+            if (addr >= s.address + m || s.address >= addr + n) continue;
+            if (s.address > addr || addr + n > s.address + m) return false;   // partial: wait for commit
+            if (!s.started || s.execute_at >= now_) return false;             // data not there yet
+            e.source = s.seq;
+            ++st.loads;
+            ++st.forwarded_loads;
+            latency = cfg_.load_cycles;
+            e.value = extend(e.in.op, s.store >> (8 * (addr - s.address)));
+            return true;
+        }
+
+        // 2. committed stores still on their way, then the cache
         uint64_t wait = 0;
         bool forwarded = false;
         for (auto p = buffer_.rbegin(); p != buffer_.rend(); ++p)
@@ -329,10 +375,33 @@ private:
         ++st.loads;
         e.missed = wait > 0;
         latency = cfg_.load_cycles + (int)wait;
-        e.value = mem.load(addr, n);
-        if (e.in.op == Op::LB) e.value = (uint32_t)sext(e.value, 8);
-        if (e.in.op == Op::LH) e.value = (uint32_t)sext(e.value, 16);
+        e.value = extend(e.in.op, mem.load(addr, n));
         return true;
+    }
+    // the loaded bytes, widened to a register
+    static uint32_t extend(Op op, uint32_t v) {
+        switch (op) {
+            case Op::LB:  return (uint32_t)sext(v, 8);
+            case Op::LH:  return (uint32_t)sext(v, 16);
+            case Op::LBU: return v & 0xFF;
+            case Op::LHU: return v & 0xFFFF;
+            default:      return v;
+        }
+    }
+    // A store's address is now known. A younger load of the same bytes that already ran, and did
+    // not get them from this store or a later one, has the wrong value: redo from that load.
+    void squash_wrong_loads(size_t k) {
+        const Entry& s = rob_[k];
+        for (size_t j = k + 1; j < rob_.size(); j++) {
+            const Entry& l = rob_[j];
+            if (!is_load(l.in.op) || !l.started) continue;
+            if (l.address >= s.address + size_of(s.in.op) || s.address >= l.address + size_of(l.in.op)) continue;
+            if (l.source != kNone && l.source > s.seq) continue;
+            ++st.violations;
+            front_.ras = l.ras;
+            recover(l.seq - 1, l.pc, oViolation);
+            return;
+        }
     }
     // A branch or jump has its answer. Returns true if the guess was wrong.
     bool resolve(Entry& e, uint32_t target) {
@@ -344,12 +413,11 @@ private:
         else { ++st.jumps; st.jump_mispredicts += wrong; }
         if (!wrong) return false;
         front_.repair(e.ras, e.pc, kind);
-        recover(e, target, is_branch(e.in.op) ? oBranch : oJump);
+        recover(e.seq, target, is_branch(e.in.op) ? oBranch : oJump);
         return true;
     }
-    // Discard everything younger than e and restart fetch at target.
-    void recover(const Entry& e, uint32_t target, OooCause why) {
-        const uint64_t keep = e.seq;
+    // Discard everything younger than entry `keep` and restart fetch at target.
+    void recover(uint64_t keep, uint32_t target, OooCause why) {
         while (rob_.back().seq > keep) { rob_.pop_back(); ++st.squashed; }
         next_seq_ = keep + 1;
         map_.fill(kNone);

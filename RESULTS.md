@@ -74,16 +74,16 @@ matrices, and not from sharing.
 ## Investigation 3: what can out-of-order execution hide?
 
 Cycles. "Lab" = lab cache sizes, no new options. "Large" = 32/256 KiB, write-allocate, 8-entry
-write buffer. Loads wait for all older stores (no speculation yet).
+write buffer. Loads wait for all older stores (`--loads strict`).
 
 | Program | Caches | Pipeline | Out-of-order, width 1 | Out-of-order, width 4 |
 |---|---|---|---|---|
-| Matrix multiply | Lab | 30,812,793 | 6,767,436 | 6,621,123 |
+| Matrix multiply | Lab | 30,812,793 | 6,767,437 | 6,621,123 |
 | Matrix multiply | Large | 2,981,336 | 2,143,283 | 896,688 |
 | Linked list | Lab | 5,903,063 | 5,738,238 | 5,602,912 |
-| Linked list | Large | 711,974 | 711,810 | 708,462 |
-| Quicksort | Lab | 9,873,844 | 8,390,839 | 6,952,755 |
-| Quicksort | Large | 4,423,589 | 4,771,923 | 3,396,682 |
+| Linked list | Large | 711,974 | 711,815 | 708,462 |
+| Quicksort | Lab | 9,873,844 | 8,390,926 | 6,952,844 |
+| Quicksort | Large | 4,423,589 | 4,771,904 | 3,396,771 |
 
 * **Matrix multiply** gains most. My reading: its load addresses do not depend on earlier loads,
   so misses can overlap.
@@ -92,13 +92,36 @@ write buffer. Loads wait for all older stores (no speculation yet).
   causes are the longer path after a wrong guess and loads waiting for stores; not yet measured
   separately.
 
+## Investigation 4: how much is it worth to let loads pass stores?
+
+Out-of-order, width 4, large caches. Cycles.
+
+| Program | Strict | Wait for store addresses | Speculate |
+|---|---|---|---|
+| Quicksort `-O0` | 12,611,312 | 7,998,332 | 7,066,598 |
+| Matrix multiply `-O0` | 8,702,288 | 3,555,942 | 3,540,709 |
+| Linked list `-O0` | 2,107,164 | 1,060,078 | 1,056,931 |
+| Quicksort `-O2` | 3,396,771 | 3,361,210 | 3,361,209 |
+| Matrix multiply `-O2` | 896,688 | 883,080 | 883,049 |
+| Linked list `-O2` | 708,462 | 708,437 | 708,437 |
+
+* **At `-O0` the policy matters a great deal** (speculation takes 44% to 59% fewer cycles than
+  strict). Variables live on the stack, so stores are constantly followed by loads: quicksort
+  forwards about 1.5 million loads when speculating.
+* **At `-O2` it barely matters** (at most 1.5%). The compiler keeps values in registers, and
+  almost nothing is forwarded.
+* **Speculation beats waiting only on quicksort `-O0`** (12% fewer cycles). Elsewhere store
+  addresses are known early enough that waiting costs almost nothing.
+* **Almost no redos** occurred (one, in the linked list at `-O0`), so these programs do not test
+  the cost of guessing wrong. A program that does is still needed.
+
 ## Planned investigations
 
 2. **Matrix multiply:** loop order against a bigger cache. Which buys more?
 3. **Linked list against array:** the array half of investigation 3.
 4. **Cache replacement:** round-robin, LRU, tree pseudo-LRU, SRRIP, DRRIP and Belady's optimum.
    Needs a non-exclusive L2.
-5. **Load scheduling:** strict order, waiting for store addresses, or speculating.
+5. **A program where speculation goes wrong,** and a predictor for which loads should wait.
 
 ## Outline of the final write-up
 

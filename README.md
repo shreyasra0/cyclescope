@@ -4,8 +4,9 @@ A RISC-V (RV32IM) processor simulator. Goal: run a C program on a chosen hardwar
 show where the cycles go.
 
 ## Status
-Done: the single-cycle reference, a five-stage pipeline, and an out-of-order core.
-Next: a load-store queue with speculative loads, then the cache replacement study.
+Done: the single-cycle reference, a five-stage pipeline, and an out-of-order core with a
+load-store queue.
+Next: the cache replacement study.
 
 ## The model
 * Five stages (IF ID EX MEM WB) with forwarding; one stall after a load whose value is used at once.
@@ -36,7 +37,12 @@ The default caches are very small, so programs spend much of their time on data 
   The predictor is trained then too, including by branches that are later squashed.
 * `--width` sets fetch, issue, result bus and commit, and the number of arithmetic units.
   Multiply is pipelined; divide is not. Cache misses overlap, up to `--mshrs` for loads.
-* Loads wait until every older store has committed. Stores access the cache at commit.
+* The loads and stores in the reorder buffer form the load-store queue. A store's address can be
+  computed before its data. A store forwards to a younger load that it fully covers, and writes
+  the cache at commit. A partly overlapping load waits for the commit.
+* `--loads` picks when a load may go ahead of an older store: `strict` (never, the default),
+  `wait` (once all older store addresses are known) or `speculate` (at once; if a store then
+  turns out to overlap, the load and everything after it are redone).
 * Cycle accounting is by commit slot: an unused slot is charged to whatever is holding up the
   oldest instruction, so "waiting on execution" includes dependences.
 
@@ -61,7 +67,7 @@ installed locally with `make zig` (needs Python 3).
 * 1000 random programs in 5 hardware settings, compared with the reference.
 * The cache options (`tests/cache.cpp`).
 * The out-of-order core: the official tests and C programs against the reference, 1000 more
-  random programs, and hand-worked schedules (`tests/ooo_timing.cpp`).
+  random programs (with late-known addresses, to exercise forwarding and redos), and hand-worked schedules (`tests/ooo_timing.cpp`).
 * Each C program, at -O0 and -O2, against the native build.
 
 ## Not supported

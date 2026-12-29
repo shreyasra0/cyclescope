@@ -54,6 +54,21 @@ int main() {
     // beq taken but predicted not taken: the target is fetched the cycle after it executes
     expect("mispredicted branch", run({0x00000463 /* beq x0, x0, +8 */, I(1, 0, 0, t0, 0x13), I(2, 0, 0, t1, 0x13)}),
            {{3, 4, 5, 6}, {7, 8, 9, 10}});
+    // The load-store queue. A divide gives 1, so "15(t0)" is address 16, known late.
+    const uint32_t divide = R(1, sp, sp, 4, t0), store16 = sp << 20 | t0 << 15 | 2 << 12 | 15 << 7 | 0x23;
+    Config wait, speculate;
+    wait.loads = LoadPolicy::Wait;
+    speculate.loads = LoadPolicy::Speculate;
+    const auto other = std::vector<uint32_t>{divide, store16, I(0, sp, 2, t1, 0x03)};   // a different address
+    expect("strict, other address", run(other), {{3, 4, 24, 25}, {4, 25, 26, 27}, {5, 28, 30, 31}});
+    expect("wait, other address", run(other, wait), {{3, 4, 24, 25}, {4, 25, 26, 27}, {5, 26, 28, 29}});
+    expect("speculate, other address", run(other, speculate), {{3, 4, 24, 25}, {4, 25, 26, 27}, {5, 6, 8, 28}});
+    // same address: the speculative load was wrong, is squashed and issued again
+    expect("speculate, same address", run({divide, store16, I(16, 0, 2, t1, 0x03)}, speculate),
+           {{3, 4, 24, 25}, {4, 25, 26, 27}, {28, 29, 31, 32}});
+    // address known early, data late: the load waits for the data and takes it from the queue
+    expect("forward", run({divide, t0 << 20 | sp << 15 | 2 << 12 | 0x23, I(0, sp, 2, t1, 0x03)}, wait),
+           {{3, 4, 24, 25}, {4, 25, 26, 27}, {5, 26, 28, 29}});
     if (!fails) std::printf("out-of-order timing: passed\n");
     return fails != 0;
 }
