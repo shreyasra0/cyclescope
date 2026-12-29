@@ -112,6 +112,7 @@ private:
         CacheConfig i = c.icache;
         i.l2_ways = c.dcache.l2_ways;
         i.l2_kib = c.dcache.l2_kib;
+        i.l2_policy = c.dcache.l2_policy;
         return i;
     }
     Config cfg_;

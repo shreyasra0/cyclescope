@@ -1,0 +1,174 @@
+#pragma once
+// A set-associative cache level with a choice of replacement policy, and Belady's optimum for
+// comparison. Lines are identified by line number (address / line size).
+#include <cstdint>
+#include <stdexcept>
+#include <unordered_map>
+#include <vector>
+
+// Lab: the exclusive two-level cache from the cache lab, not handled here.
+enum class Policy { Lab, RoundRobin, LRU, TreePLRU, SRRIP, DRRIP };
+inline const char* policy_name(Policy p) {
+    static const char* n[] = {"lab (exclusive)", "round-robin", "LRU", "tree pseudo-LRU", "SRRIP", "DRRIP"};
+    return n[(int)p];
+}
+
+class Level {
+    struct Line { bool valid = false, dirty = false; uint32_t line = 0; uint64_t used = 0; int rrpv = 3; };
+    unsigned sets_, ways_;
+    Policy policy_;
+    std::vector<Line> lines_;                 // sets_ x ways_
+    std::vector<unsigned> next_;              // round-robin pointer per set
+    std::vector<uint64_t> tree_;              // pseudo-LRU bits per set, node 1 is the root
+    uint64_t clock_ = 0;
+    int psel_ = 512;                          // DRRIP: above the middle means SRRIP is missing more
+    unsigned fills_ = 0;
+
+    // DRRIP set dueling: a few sets always use SRRIP, a few always BRRIP, the rest follow
+    int leader(unsigned set) const {
+        const unsigned period = sets_ >= 64 ? 32 : sets_ >= 4 ? sets_ / 2 : 0;
+        if (!period) return 0;
+        return set % period == 0 ? 1 : set % period == 1 ? 2 : 0;   // 1 = SRRIP, 2 = BRRIP
+    }
+    void touch(unsigned set, unsigned way) {
+        lines_[set * ways_ + way].used = ++clock_;
+        if (policy_ == Policy::TreePLRU) {
+            unsigned node = 1, low = 0, size = ways_;
+            while (size > 1) {                 // point every bit on the path away from this way
+                size /= 2;
+                const bool right = way >= low + size;
+                if (right) tree_[set] &= ~(1ull << node); else tree_[set] |= 1ull << node;
+                node = 2 * node + right;
+                if (right) low += size;
+            }
+        }
+    }
+    unsigned victim(unsigned set) {
+        Line* s = &lines_[set * ways_];
+        for (unsigned w = 0; w < ways_; w++)
+            if (!s[w].valid) return w;
+        switch (policy_) {
+            case Policy::RoundRobin: case Policy::Lab: {
+                const unsigned w = next_[set];
+                next_[set] = (w + 1) % ways_;
+                return w;
+            }
+            case Policy::LRU: {
+                unsigned oldest = 0;
+                for (unsigned w = 1; w < ways_; w++)
+                    if (s[w].used < s[oldest].used) oldest = w;
+                return oldest;
+            }
+            case Policy::TreePLRU: {
+                unsigned node = 1, low = 0, size = ways_;
+                while (size > 1) {
+                    size /= 2;
+                    const bool right = tree_[set] >> node & 1;
+                    node = 2 * node + right;
+                    if (right) low += size;
+                }
+                return low;
+            }
+            case Policy::SRRIP: case Policy::DRRIP:
+                while (true) {                 // first line predicted to be reused furthest away
+                    for (unsigned w = 0; w < ways_; w++)
+                        if (s[w].rrpv == 3) return w;
+                    for (unsigned w = 0; w < ways_; w++) ++s[w].rrpv;
+                }
+        }
+        return 0;
+    }
+    int insertion_rrpv(unsigned set) {
+        if (policy_ != Policy::DRRIP) return 2;
+        const int l = leader(set);
+        if (l == 1 && psel_ < 1023) ++psel_;   // a miss in an SRRIP leader
+        if (l == 2 && psel_ > 0) --psel_;
+        const bool bimodal = l == 2 || (l == 0 && psel_ > 512);
+        if (!bimodal) return 2;
+        return ++fills_ % 32 == 0 ? 2 : 3;     // BRRIP: nearly always expect no reuse
+    }
+
+public:
+    struct Result { bool hit = false, wrote_back = false, evicted = false; uint32_t victim = 0; };
+
+    Level(unsigned kib, unsigned ways, unsigned block, Policy policy) : ways_(ways), policy_(policy) {
+        const unsigned total = kib * 1024 / block;
+        if (ways_ == 0) ways_ = total;                  // fully associative
+        sets_ = total / ways_;
+        if (!sets_) throw std::runtime_error("cache has no sets: too many ways for its size");
+        if (policy == Policy::TreePLRU && (ways_ & (ways_ - 1) || ways_ > 32))
+            throw std::runtime_error("tree pseudo-LRU needs a power of two number of ways, at most 32");
+        lines_.resize((size_t)sets_ * ways_);
+        next_.resize(sets_);
+        tree_.resize(sets_);
+    }
+    unsigned sets() const { return sets_; }
+    unsigned ways() const { return ways_; }
+    // the way that would be replaced next, and a line's re-reference value: for tests
+    int rrpv(unsigned set, unsigned way) const { return lines_[set * ways_ + way].rrpv; }
+
+    bool contains(uint32_t line) const {
+        const unsigned set = line % sets_;
+        for (unsigned w = 0; w < ways_; w++)
+            if (lines_[set * ways_ + w].valid && lines_[set * ways_ + w].line == line) return true;
+        return false;
+    }
+    // Look up a line and fill it on a miss unless allocate is false.
+    Result access(uint32_t line, bool write, bool allocate = true) {
+        const unsigned set = line % sets_;
+        for (unsigned w = 0; w < ways_; w++) {
+            Line& l = lines_[set * ways_ + w];
+            if (l.valid && l.line == line) {
+                l.dirty = l.dirty || write;
+                l.rrpv = 0;
+                touch(set, w);
+                return {true};
+            }
+        }
+        if (!allocate) return {};
+        const unsigned w = victim(set);
+        Line& l = lines_[set * ways_ + w];
+        Result r{false, l.valid && l.dirty, l.valid, l.line};
+        l = {true, write, line, 0, insertion_rrpv(set)};
+        touch(set, w);
+        return r;
+    }
+    // A dirty line arriving from the level above: it does not count as a use.
+    void write_back(uint32_t line) {
+        const unsigned set = line % sets_;
+        for (unsigned w = 0; w < ways_; w++) {
+            Line& l = lines_[set * ways_ + w];
+            if (l.valid && l.line == line) l.dirty = true;
+        }
+    }
+};
+
+// Belady's optimum: on a miss in a full set, evict the line whose next use is furthest away.
+// It needs the whole access sequence in advance, so it is a limit and not a design.
+inline uint64_t belady_misses(const std::vector<uint32_t>& stream, unsigned sets, unsigned ways) {
+    const size_t never = stream.size();
+    std::vector<size_t> next(stream.size(), never);
+    std::unordered_map<uint32_t, size_t> later;
+    for (size_t i = stream.size(); i-- > 0;) {
+        auto it = later.find(stream[i]);
+        if (it != later.end()) next[i] = it->second;
+        later[stream[i]] = i;
+    }
+    struct Held { uint32_t line; size_t next; };
+    std::vector<std::vector<Held>> cache(sets);
+    uint64_t misses = 0;
+    for (size_t i = 0; i < stream.size(); i++) {
+        auto& s = cache[stream[i] % sets];
+        bool hit = false;
+        for (Held& h : s)
+            if (h.line == stream[i]) { h.next = next[i]; hit = true; break; }
+        if (hit) continue;
+        ++misses;
+        if (s.size() < ways) { s.push_back({stream[i], next[i]}); continue; }
+        size_t far = 0;
+        for (size_t w = 1; w < s.size(); w++)
+            if (s[w].next > s[far].next) far = w;
+        s[far] = {stream[i], next[i]};
+    }
+    return misses;
+}

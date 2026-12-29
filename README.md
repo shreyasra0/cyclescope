@@ -46,6 +46,16 @@ The default caches are very small, so programs spend much of their time on data 
 * Cycle accounting is by commit slot: an unused slot is charged to whatever is holding up the
   oldest instruction, so "waiting on execution" includes dependences.
 
+## Cache replacement
+    ./rvsim --cache-study build/matmul-O2.elf                  # every policy, and Belady's optimum
+    ./rvsim --ooo --l2-policy drrip --write-allocate build/matmul-O2.elf   # cycles with one policy
+
+By default the hierarchy is the lab's: exclusive, round-robin. `--l2-policy rr|lru|plru|srrip|drrip`
+switches to a non-exclusive L2 (lines are filled into both levels; the L1 stays round-robin and
+write-back) with that policy. `--l2-ways` and `--l2` set its shape. `--cache-study` looks at data
+accesses in program order and assumes write-allocate; Belady's optimum needs the whole access
+sequence in advance, so it exists only there.
+
 Defaults: width 1, 64-entry reorder buffer, 16 reservation stations, 1 load per cycle,
 8 miss registers, 2 cycles for a load that hits.
 
@@ -65,7 +75,9 @@ installed locally with `make zig` (needs Python 3).
   results by system call; the privileged tests are not run.
 * Hand-computed cycle counts for small cases (`tests/timing`).
 * 1000 random programs in 5 hardware settings, compared with the reference.
-* The cache options (`tests/cache.cpp`).
+* The cache options and replacement policies (`tests/cache.cpp`): small cases worked by hand, LRU
+  against a plain second version, Belady against an exhaustive search, and no policy beating it.
+  The timing model and the cache study must count the same L2 misses.
 * The out-of-order core: the official tests and C programs against the reference, 1000 more
   random programs (with late-known addresses, to exercise forwarding and redos), and hand-worked schedules (`tests/ooo_timing.cpp`).
 * Each C program, at -O0 and -O2, against the native build.

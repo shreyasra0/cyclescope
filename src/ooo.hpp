@@ -89,7 +89,7 @@ public:
           front_(c.predictor) {
         if (c.shared_l2) {   // the shared L2 takes the data cache's L2 size
             CacheConfig i = c.icache;
-            i.l2_ways = c.dcache.l2_ways; i.l2_kib = c.dcache.l2_kib;
+            i.l2_ways = c.dcache.l2_ways; i.l2_kib = c.dcache.l2_kib; i.l2_policy = c.dcache.l2_policy;
             icache_ = Cache(i);
             dcache_.share_l2(icache_);
         }

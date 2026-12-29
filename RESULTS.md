@@ -115,12 +115,67 @@ Out-of-order, width 4, large caches. Cycles.
 * **Almost no redos** occurred (one, in the linked list at `-O0`), so these programs do not test
   the cost of guessing wrong. A program that does is still needed.
 
+## Investigation 5: does the replacement policy matter?
+
+**Setup.** A non-exclusive L2 (8 KiB, 8-way, 16-byte lines) behind the 1 KiB L1. `--cache-study`
+replays the program's data accesses through each policy and through Belady's optimum, which
+knows the future and so gives the fewest misses possible. All programs at `-O2`. `thrash` and
+`scan` are synthetic programs written for this question.
+
+L2 misses, as percent above Belady (lower is better):
+
+| Program | Round-robin | LRU | Tree PLRU | SRRIP | DRRIP |
+|---|---|---|---|---|---|
+| `thrash` (12 KiB sweep) | 170.5 | 170.5 | 170.5 | 170.5 | **19.4** |
+| `scan` (table + long reads) | 21.4 | 21.4 | 21.4 | 21.4 | **11.2** |
+| Matrix multiply | 79.1 | 79.0 | 79.0 | 77.5 | **9.4** |
+| Quicksort | 18.8 | **18.7** | 20.0 | 24.9 | 29.4 |
+| Linked list | 20.5 | 20.5 | 20.5 | 63.5 | 64.6 |
+
+Cycles (write-allocate, 8-entry write buffer):
+
+| Program | Pipeline LRU | Pipeline DRRIP | Change | OoO width 4 LRU | OoO DRRIP | Change |
+|---|---|---|---|---|---|---|
+| `thrash` | 9,605,987 | 5,706,107 | -41% | 4,958,484 | 3,340,725 | -33% |
+| `scan` | 14,087,964 | 13,342,944 | -5% | 6,788,132 | 6,288,711 | -7% |
+| Matrix multiply | 29,775,766 | 20,167,906 | -32% | 5,538,404 | 4,250,037 | -23% |
+| Quicksort | 7,871,836 | 8,178,308 | +4% | 5,028,938 | 5,197,716 | +3% |
+| Linked list | 5,248,490 | 6,673,726 | +27% | 5,001,787 | 6,426,846 | +28% |
+
+* **No policy wins everywhere.** DRRIP removes a third of matrix multiply's cycles on the
+  pipeline and adds more than a quarter to the linked list.
+* **Why the linked list suffers.** Each line holds two nodes, and the traversal order visits
+  them about 341 steps apart, then not again until the next pass. SRRIP treats a second use as a
+  sign of more to come and protects the line, which by then is dead. Checked by changing one
+  rule (a hit no longer promotes the line all the way): SRRIP's misses drop to exactly LRU's.
+* **The out-of-order core hides part of the difference.** On matrix multiply DRRIP saves 9.6
+  million cycles on the pipeline and 1.3 million on the 4-wide core, because misses overlap.
+* The lab's exclusive round-robin hierarchy and a non-exclusive LRU L2 are within 0.1% of each
+  other in cycles on matrix multiply and quicksort, and identical on `thrash` and the list
+  (4-way L2). The differences above come from the policy, not the change of hierarchy.
+* The ranking is the same with a 4-way L2.
+
+### How long a scan can each policy survive?
+
+`scan` with the length of the one-off read varied. The table in use takes 4 of the 8 ways in
+each set.
+
+| New lines per set in one scan | LRU | SRRIP | DRRIP |
+|---|---|---|---|
+| 4 | 1.6 | 1.6 | 3.9 |
+| 8 | 34.6 | 1.6 | 2.1 |
+| 12 | 26.4 | 1.6 | 2.8 |
+| 16 | 21.4 | 21.4 | 11.2 |
+| 32 | 12.4 | 12.4 | 4.1 |
+
+LRU loses the table as soon as the table and the scan together exceed the 8 ways. SRRIP keeps it
+up to about three times that length, and fails once the scan is long enough to age the table out.
+
 ## Planned investigations
 
 2. **Matrix multiply:** loop order against a bigger cache. Which buys more?
 3. **Linked list against array:** the array half of investigation 3.
-4. **Cache replacement:** round-robin, LRU, tree pseudo-LRU, SRRIP, DRRIP and Belady's optimum.
-   Needs a non-exclusive L2.
+4. **Replacement, next step:** can one policy get DRRIP's gains without the linked list's loss?
 5. **A program where speculation goes wrong,** and a predictor for which loads should wait.
 
 ## Outline of the final write-up

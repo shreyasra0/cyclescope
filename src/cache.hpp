@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "replacement.hpp"
 
 #define NA 0 // no action
 #define RH 1 // read hit
@@ -212,26 +213,48 @@ public:
 }  // namespace lab
 
 // ---- new: adapter for the pipeline ----
-struct CacheConfig { int block = 16, l1_ways = 2, l1_kib = 1, l2_ways = 4, l2_kib = 8; };  // ways 0 = fully associative
+struct CacheConfig { int block = 16, l1_ways = 2, l1_kib = 1, l2_ways = 4, l2_kib = 8;   // ways 0 = fully associative
+                     Policy l2_policy = Policy::Lab; };
 enum class Served { L1, L2, Memory };
 
+// Either the lab's exclusive hierarchy, or (with an L2 policy chosen) a non-exclusive one:
+// lines are filled into both levels, an L2 hit leaves the line in place, and the L1 stays
+// round-robin and write-back.
 class Cache {
     lab::cache c_;
     bool allocate_;   // on a write miss, bring the line into L1
+    CacheConfig cfg_;
+    Level l1_;
+    std::shared_ptr<Level> l2_;
+
+    Served hierarchy(unsigned addr, bool write) {
+        const uint32_t line = addr / cfg_.block;
+        const Level::Result first = l1_.access(line, write, !write || allocate_);
+        if (first.wrote_back) l2_->write_back(first.victim);
+        if (first.hit) return Served::L1;
+        const bool stays_out = write && !allocate_;    // the store goes on to the L2
+        return l2_->access(line, stays_out).hit ? Served::L2 : Served::Memory;
+    }
+
 public:
     // share: a cache whose L2 this one should use instead of its own
     explicit Cache(const CacheConfig& c, bool write_allocate = false, const Cache* share = nullptr)
         : c_(c.block, c.l1_ways, c.l1_kib, c.l2_ways, c.l2_kib, share ? share->c_.l2() : nullptr),
-          allocate_(write_allocate) {}
+          allocate_(write_allocate), cfg_(c), l1_(c.l1_kib, c.l1_ways, c.block, Policy::RoundRobin),
+          l2_(share ? share->l2_
+                    : std::make_shared<Level>(c.l2_kib, c.l2_ways, c.block,
+                                              c.l2_policy == Policy::Lab ? Policy::LRU : c.l2_policy)) {}
     Served write(unsigned addr) {
+        if (cfg_.l2_policy != Policy::Lab) return hierarchy(addr, true);
         if (c_.write(addr) == WH) return Served::L1;
         if (!allocate_) return c_.writeL2(addr) == WH ? Served::L2 : Served::Memory;
         const Served from = c_.readL2(addr) == RH ? Served::L2 : Served::Memory;
         c_.write(addr);   // now present: mark it dirty
         return from;
     }
-    void share_l2(const Cache& other) { c_.use_l2(other.c_.l2()); }
+    void share_l2(const Cache& other) { c_.use_l2(other.c_.l2()); l2_ = other.l2_; }
     Served read(unsigned addr) {
+        if (cfg_.l2_policy != Policy::Lab) return hierarchy(addr, false);
         if (c_.readL1(addr) == RH) return Served::L1;
         return c_.readL2(addr) == RH ? Served::L2 : Served::Memory;
     }

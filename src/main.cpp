@@ -7,6 +7,7 @@
 #include "ooo.hpp"
 #include "pipeline.hpp"
 #include "report.hpp"
+#include "study.hpp"
 
 static const char* kUsage =
     "usage: rvsim [options] program.elf\n"
@@ -23,6 +24,9 @@ static const char* kUsage =
     "  --write-buffer N   N-entry store buffer\n"
     "  --write-allocate   a write miss loads the line\n"
     "  --shared-l2        one L2 for instructions and data\n"
+    "  --l2-ways N        L2 associativity (default 4)\n"
+    "  --l2-policy rr|lru|plru|srrip|drrip   non-exclusive L2 with this replacement\n"
+    "  --cache-study      compare every replacement policy, and Belady's optimum\n"
     "out-of-order core:\n"
     "  --ooo              use it instead of the five-stage pipeline\n"
     "  --width N          instructions per cycle (default 1)\n"
@@ -33,6 +37,7 @@ static const char* kUsage =
 static void print_stats(const Stats& s) {
     std::printf("cycles %llu\n", (unsigned long long)s.cycles);
     for (int c = 0; c < kCauses; c++) std::printf("cause%d %llu\n", c, (unsigned long long)s.breakdown[c]);
+    std::printf("l2misses %llu\n", (unsigned long long)s.d_l2_misses);
 }
 static void print_stats(const OooStats& s) {
     std::printf("cycles %llu\n", (unsigned long long)s.cycles);
@@ -68,7 +73,7 @@ static int simulate(Core& core, const std::string& path, bool check, bool stats)
 
 int main(int argc, char** argv) {
     Config cfg;
-    bool check = false, functional = false, stats = false, ooo = false;
+    bool check = false, functional = false, stats = false, ooo = false, study = false;
     std::string path;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -99,6 +104,17 @@ int main(int argc, char** argv) {
             else if (v == "speculate") cfg.loads = LoadPolicy::Speculate;
             else { std::fputs(kUsage, stderr); return 2; }
         }
+        else if (a == "--cache-study") study = true;
+        else if (a == "--l2-ways") cfg.icache.l2_ways = cfg.dcache.l2_ways = value(1);
+        else if (a == "--l2-policy") {
+            const std::string v = i + 1 < argc ? argv[++i] : "";
+            const std::pair<const char*, Policy> names[] = {{"rr", Policy::RoundRobin}, {"lru", Policy::LRU},
+                {"plru", Policy::TreePLRU}, {"srrip", Policy::SRRIP}, {"drrip", Policy::DRRIP}};
+            Policy p = Policy::Lab;
+            for (const auto& [name, q] : names) if (v == name) p = q;
+            if (p == Policy::Lab) { std::fputs(kUsage, stderr); return 2; }
+            cfg.icache.l2_policy = cfg.dcache.l2_policy = p;
+        }
         else if (a == "--l1") cfg.icache.l1_kib = cfg.dcache.l1_kib = value(1);
         else if (a == "--l2") cfg.icache.l2_kib = cfg.dcache.l2_kib = value(1);
         else if (a == "--block") cfg.icache.block = cfg.dcache.block = value(4);
@@ -111,6 +127,7 @@ int main(int argc, char** argv) {
     }
     if (path.empty()) { std::fputs(kUsage, stderr); return 2; }
     try {
+        if (study) { replacement_study(path, cfg.dcache); return 0; }
         if (functional) {
             Cpu cpu;
             cpu.reset(load_elf(path, cpu.mem));

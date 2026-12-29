@@ -1,6 +1,7 @@
 // Random straight-line code with forward branches and few registers, so that hazards are
 // dense. Each program runs on the reference and on the pipeline, compared instruction by
 // instruction, under several hardware settings.
+#include <array>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -11,45 +12,48 @@
 static std::vector<uint32_t> make(std::mt19937& g) {
     auto pick = [&](int n) { return (uint32_t)(g() % n); };
     auto reg = [&] { return 1 + pick(7); };
-    auto R = [](uint32_t f7, uint32_t rs2, uint32_t rs1, uint32_t f3, uint32_t rd) { return f7 << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | rd << 7 | 0x33; };
-    auto I = [](uint32_t imm, uint32_t rs1, uint32_t f3, uint32_t rd, uint32_t op) { return (imm & 0xFFF) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | op; };
+    auto R = [](std::array<uint32_t, 5> a) { return a[0] << 25 | a[1] << 20 | a[2] << 15 | a[3] << 12 | a[4] << 7 | 0x33; };
+    auto I = [](std::array<uint32_t, 5> a) { return (a[0] & 0xFFF) << 20 | a[1] << 15 | a[2] << 12 | a[3] << 7 | a[4]; };
     std::vector<uint32_t> code;
     code.push_back(0x00040437);                        // lui s0, 0x40 : data base
-    for (uint32_t r = 1; r <= 7; r++) code.push_back(I(g(), 0, 0, r, 0x13));
-    code.push_back(I(0, 8, 0, 9, 0x13));               // addi x9, s0, 0
+    for (uint32_t r = 1; r <= 7; r++) code.push_back(I({(uint32_t)g(), 0, 0, r, 0x13}));
+    code.push_back(I({0, 8, 0, 9, 0x13}));               // addi x9, s0, 0
     const int body = 200;
     for (int k = 0; k < body; k++) {
         switch (pick(10)) {
-            case 0: code.push_back(R(0, reg(), reg(), pick(8), reg())); break;
-            case 1: code.push_back(R(1, reg(), reg(), pick(8), reg())); break;          // mul, div
-            case 2: code.push_back(I(g(), reg(), 0, reg(), 0x13)); break;
-            case 3: { static const int f3[5] = {0, 1, 2, 4, 5};
-                      code.push_back(I(pick(256), 8, f3[pick(5)], reg(), 0x03)); break; }   // loads
+            case 0: code.push_back(R({0, reg(), reg(), pick(8), reg()})); break;
+            case 1: code.push_back(R({1, reg(), reg(), pick(8), reg()})); break;          // mul, div
+            case 2: code.push_back(I({(uint32_t)g(), reg(), 0, reg(), 0x13})); break;
+            case 3: { static const uint32_t f3[5] = {0, 1, 2, 4, 5};
+                      code.push_back(I({pick(256), 8, f3[pick(5)], reg(), 0x03})); break; }   // loads
             case 4: { const uint32_t o = pick(256);                                       // stores
-                      code.push_back((o >> 5) << 25 | reg() << 20 | 8 << 15 | pick(3) << 12 | (o & 31) << 7 | 0x23); break; }
-            case 5: { static const int f3[6] = {0, 1, 4, 5, 6, 7};                        // branch 8 ahead
-                      code.push_back(reg() << 20 | reg() << 15 | f3[pick(6)] << 12 | 8 << 7 | 0x63); break; }
+                      const uint32_t src = reg(), width = pick(3);
+                      code.push_back((o >> 5) << 25 | src << 20 | 8 << 15 | width << 12 | (o & 31) << 7 | 0x23); break; }
+            case 5: { static const uint32_t f3[6] = {0, 1, 4, 5, 6, 7};                        // branch 8 ahead
+                      const uint32_t x = reg(), y = reg(), kind = f3[pick(6)];
+                      code.push_back(x << 20 | y << 15 | kind << 12 | 8 << 7 | 0x63); break; }
             case 6: code.push_back(0x0080006F | reg() << 7); break;                       // jal 8 ahead
             case 8: case 9: {
                 // a load or store whose address is computed just before it, so that it is known late
-                if (pick(2)) code.push_back(R(1, reg(), reg(), pick(2) ? 4 : 0, 9)),      // x9 = slow result
-                             code.push_back(I(0x0C, 9, 7, 9, 0x13));                      // x9 &= 0x3C
-                else code.push_back(I(0x0C, reg(), 7, 9, 0x13));
-                code.push_back(R(0, 8, 9, 0, 9));                                        // x9 += s0
+                if (pick(2)) code.push_back(R({1, reg(), reg(), pick(2) ? 4u : 0u, 9})),      // x9 = slow result
+                             code.push_back(I({0x0C, 9, 7, 9, 0x13}));                      // x9 &= 0x3C
+                else code.push_back(I({0x0C, reg(), 7, 9, 0x13}));
+                code.push_back(R({0, 8, 9, 0, 9}));                                        // x9 += s0
                 const uint32_t o = pick(4);
                 if (pick(2)) {
-                    code.push_back((o >> 5) << 25 | reg() << 20 | 9 << 15 | pick(3) << 12 | (o & 31) << 7 | 0x23);
+                    const uint32_t src = reg(), width = pick(3);
+                    code.push_back((o >> 5) << 25 | src << 20 | 9 << 15 | width << 12 | (o & 31) << 7 | 0x23);
                     // often follow with a load whose address (from s0) is ready at once
-                    if (pick(2)) { static const int f3[5] = {0, 1, 2, 4, 5}; code.push_back(I(pick(16), 8, f3[pick(5)], reg(), 0x03)); }
+                    if (pick(2)) { static const uint32_t f3[5] = {0, 1, 2, 4, 5}; code.push_back(I({pick(16), 8, f3[pick(5)], reg(), 0x03})); }
                 }
-                else { static const int f3[5] = {0, 1, 2, 4, 5}; code.push_back(I(o, 9, f3[pick(5)], reg(), 0x03)); }
+                else { static const uint32_t f3[5] = {0, 1, 2, 4, 5}; code.push_back(I({o, 9, f3[pick(5)], reg(), 0x03})); }
                 break;
             }
-            case 7: code.push_back(pick(20) ? I(g(), reg(), 0, reg(), 0x13) : 0x0000000F); break;   // fence
+            case 7: code.push_back(pick(20) ? I({(uint32_t)g(), reg(), 0, reg(), 0x13}) : 0x0000000F); break;   // fence
         }
     }
-    code.push_back(I(0, 0, 0, 0, 0x13));               // landing pad for a final branch
-    code.push_back(I(93, 0, 0, 17, 0x13));             // li a7, 93
+    code.push_back(I({0, 0, 0, 0, 0x13}));               // landing pad for a final branch
+    code.push_back(I({93, 0, 0, 17, 0x13}));             // li a7, 93
     code.push_back(0x73);                              // ecall
     return code;
 }

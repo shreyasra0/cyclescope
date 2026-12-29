@@ -3,6 +3,7 @@
 // checked against. RF is the register file from the pipeline lab (MIPS_pipeline.cpp).
 #include <bitset>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -44,6 +45,7 @@ public:
     int exit_code = 0;
     uint64_t instructions = 0;
     std::string output;          // everything the program wrote
+    std::function<void(uint32_t, int, bool)> on_access;   // data accesses: address, size, write
 
     void reset(uint32_t entry) {
         pc = entry;
@@ -65,14 +67,14 @@ public:
             case Op::BEQ: case Op::BNE: case Op::BLT: case Op::BGE: case Op::BLTU: case Op::BGEU:
                 if (branch_taken(i.op, a, b)) next = pc + imm;
                 break;
-            case Op::LB:  set(i.rd, (uint32_t)sext(mem.load(a + imm, 1), 8)); break;
-            case Op::LH:  set(i.rd, (uint32_t)sext(mem.load(a + imm, 2), 16)); break;
-            case Op::LW:  set(i.rd, mem.load(a + imm, 4)); break;
-            case Op::LBU: set(i.rd, mem.load(a + imm, 1)); break;
-            case Op::LHU: set(i.rd, mem.load(a + imm, 2)); break;
-            case Op::SB:  mem.store(a + imm, 1, b); break;
-            case Op::SH:  mem.store(a + imm, 2, b); break;
-            case Op::SW:  mem.store(a + imm, 4, b); break;
+            case Op::LB:  set(i.rd, (uint32_t)sext(read(a + imm, 1), 8)); break;
+            case Op::LH:  set(i.rd, (uint32_t)sext(read(a + imm, 2), 16)); break;
+            case Op::LW:  set(i.rd, read(a + imm, 4)); break;
+            case Op::LBU: set(i.rd, read(a + imm, 1)); break;
+            case Op::LHU: set(i.rd, read(a + imm, 2)); break;
+            case Op::SB:  write(a + imm, 1, b); break;
+            case Op::SH:  write(a + imm, 2, b); break;
+            case Op::SW:  write(a + imm, 4, b); break;
             case Op::ADDI: case Op::SLTI: case Op::SLTIU: case Op::XORI: case Op::ORI:
             case Op::ANDI: case Op::SLLI: case Op::SRLI: case Op::SRAI:
                 set(i.rd, alu(i.op, a, imm)); break;
@@ -94,6 +96,15 @@ public:
 private:
     RF rf_;
     void set(unsigned r, uint32_t v) { rf_.writeRF(r, v); }
+    uint32_t read(uint32_t addr, int n) {
+        const uint32_t v = mem.load(addr, n);
+        if (on_access) on_access(addr, n, false);
+        return v;
+    }
+    void write(uint32_t addr, int n, uint32_t v) {
+        mem.store(addr, n, v);
+        if (on_access) on_access(addr, n, true);
+    }
     // the two system calls a test program needs, with Linux RISC-V numbers
     void syscall() {
         const uint32_t n = reg(17);

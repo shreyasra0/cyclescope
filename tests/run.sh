@@ -24,7 +24,8 @@ for src in build/riscv-tests/isa/rv32ui/*.S build/riscv-tests/isa/rv32um/*.S; do
        && ./rvsim --check --write-buffer 4 --write-allocate --shared-l2 build/isa/$name >/dev/null 2>>build/isa/$name.log \
        && ./rvsim --check --ooo build/isa/$name >/dev/null 2>>build/isa/$name.log \
        && ./rvsim --check --ooo --width 4 --write-buffer 8 build/isa/$name >/dev/null 2>>build/isa/$name.log \
-       && ./rvsim --check --ooo --width 4 --loads speculate build/isa/$name >/dev/null 2>>build/isa/$name.log; then
+       && ./rvsim --check --ooo --width 4 --loads speculate build/isa/$name >/dev/null 2>>build/isa/$name.log \
+       && ./rvsim --check --ooo --l2-policy drrip --write-allocate build/isa/$name >/dev/null 2>>build/isa/$name.log; then
         pass=$((pass+1))
     else
         fail=$((fail+1)); echo "FAIL $name: $(cat build/isa/$name.log 2>/dev/null)"
@@ -66,7 +67,7 @@ for src in programs/*.c; do
     for opt in O0 O2; do
         make -s build/$n-$opt.elf
         if ./rvsim --check --stats build/$n-$opt.elf > build/$n.out 2>build/$n.log \
-           && grep -v -e '^cycles' -e '^cause' build/$n.out | cmp -s - build/$n.expected; then
+           && grep -v -e '^cycles' -e '^cause' -e '^l2misses' build/$n.out | cmp -s - build/$n.expected; then
             echo "ok   $n -$opt"
         else echo "FAIL $n -$opt: $(cat build/$n.log)"; fail=$((fail+1)); fi
         ./rvsim --check --stats --write-buffer 8 --write-allocate --shared-l2 build/$n-$opt.elf >/dev/null 2>build/$n.log \
@@ -77,4 +78,14 @@ for src in programs/*.c; do
         done
     done
 done
+# the timing model and the trace-driven study must count the same L2 misses
+for n in sort matmul list; do
+    ./rvsim --cache-study --l2-ways 8 build/$n-O2.elf > build/$n.study
+    for pair in lru:LRU srrip:SRRIP drrip:DRRIP; do
+        a=$(./rvsim --stats --l2-ways 8 --write-allocate --l2-policy ${pair%:*} build/$n-O2.elf | awk '$1=="l2misses" {print $2}')
+        b=$(awk -v p=${pair#*:} '$1==p {print $2}' build/$n.study)
+        [ "$a" = "$b" ] || { echo "FAIL $n ${pair#*:}: pipeline $a misses, study $b"; fail=$((fail+1)); }
+    done
+done
+echo "cache study: compared with the pipeline on 3 programs"
 [ $fail -eq 0 ] && echo PASS
