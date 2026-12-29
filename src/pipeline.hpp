@@ -3,6 +3,7 @@
 // the load-use stall follow the pipeline lab (MIPS_pipeline.cpp). Branches resolve in EX.
 // Every cycle is charged to exactly one cause and to one instruction address.
 #include <array>
+#include <deque>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -15,10 +16,10 @@
 #include "memory.hpp"
 #include "predictor.hpp"
 
-enum Cause { kUseful, kLoadUse, kBranch, kJump, kMulDiv, kICache, kDCache, kSystem, kFill, kCauses };
+enum Cause { kUseful, kLoadUse, kBranch, kJump, kMulDiv, kICache, kDCache, kSystem, kFill, kStoreBuffer, kCauses };
 inline const char* kCauseName[kCauses] = {"useful work", "load-use hazard", "branch mispredict",
     "jump/return redirect", "multiply/divide", "instruction cache", "data cache",
-    "system call/fence", "start-up"};
+    "system call/fence", "start-up", "store buffer"};
 
 struct Config {
     CacheConfig icache, dcache;
@@ -26,6 +27,10 @@ struct Config {
     int l2_penalty = 10, memory_penalty = 100;   // extra cycles beyond an L1 hit
     int mul_latency = 3, div_latency = 20;       // cycles spent in EX
     bool perfect_icache = false, perfect_dcache = false;
+    // beyond the lab design; all off by default
+    int write_buffer = 0;          // entries; 0 = every store waits for its own miss
+    bool write_allocate = false;   // a write miss loads the line
+    bool shared_l2 = false;        // instructions and data use one L2 (its size from dcache)
 };
 
 struct Stats {
@@ -33,6 +38,7 @@ struct Stats {
     uint64_t branches = 0, branch_mispredicts = 0, jumps = 0, jump_mispredicts = 0;
     uint64_t data_accesses = 0, d_l1_misses = 0, d_l2_misses = 0;
     uint64_t fetches = 0, i_l1_misses = 0;
+    uint64_t forwarded_loads = 0;   // loads served from the write buffer
     std::array<uint64_t, kCauses> breakdown{};
     std::unordered_map<uint32_t, std::array<uint64_t, kCauses>> by_pc;
 };
@@ -70,7 +76,9 @@ public:
     Stats st;
     std::function<void(const Commit&)> on_commit;   // used to compare with the reference
 
-    explicit Pipeline(const Config& c = {}) : cfg_(c), icache_(c.icache), dcache_(c.dcache), front_(c.predictor) {}
+    explicit Pipeline(const Config& c = {})
+        : cfg_(c), icache_(c.shared_l2 ? shared_config(c) : c.icache),
+          dcache_(c.dcache, c.write_allocate, c.shared_l2 ? &icache_ : nullptr), front_(c.predictor) {}
     uint32_t reg(unsigned r) { return rf_.readRF(r).to_ulong(); }
 
     void run(uint32_t entry, uint64_t limit = 2'000'000'000) {
@@ -85,6 +93,16 @@ public:
     }
 
 private:
+    // a store that has left the pipeline but not yet finished
+    struct Pending { uint32_t addr; int size; bool missed; uint64_t done; };
+    std::deque<Pending> buffer_;
+
+    static CacheConfig shared_config(const Config& c) {
+        CacheConfig i = c.icache;
+        i.l2_ways = c.dcache.l2_ways;
+        i.l2_kib = c.dcache.l2_kib;
+        return i;
+    }
     Config cfg_;
     Cache icache_, dcache_;
     Frontend front_;
@@ -121,6 +139,48 @@ private:
         }
         return cfg_.perfect_dcache ? 0 : cost;
     }
+    void retire_stores() {
+        while (!buffer_.empty() && buffer_.front().done <= st.cycles) buffer_.pop_front();
+    }
+    void wait_until(uint64_t when, Cause c, uint32_t pc) {
+        if (when > st.cycles) freeze(c, pc, (int)(when - st.cycles));
+        retire_stores();
+    }
+    // Stores drain one at a time, in order. The cache is updated when the store enters the
+    // buffer; loads that depend on the line wait until the store is done.
+    void store_access(uint32_t addr, int size, uint32_t pc) {
+        if (cfg_.write_buffer == 0 || cfg_.perfect_dcache) {
+            freeze(kDCache, pc, data_access(addr, size, true));
+            return;
+        }
+        retire_stores();
+        if ((int)buffer_.size() >= cfg_.write_buffer) wait_until(buffer_.front().done, kStoreBuffer, pc);
+        const int cost = data_access(addr, size, true);
+        const uint64_t start = buffer_.empty() ? st.cycles : buffer_.back().done;
+        buffer_.push_back({addr, size, cost > 0, start + 1 + cost});
+    }
+    void load_access(uint32_t addr, int size, uint32_t pc) {
+        retire_stores();
+        const uint32_t block = cfg_.dcache.block;
+        uint64_t overlap = 0, filling = 0;
+        for (auto p = buffer_.rbegin(); p != buffer_.rend(); ++p) {
+            if (addr < p->addr + p->size && p->addr < addr + size) {
+                // the newest store to these bytes holds all of them: forward, no cache access
+                if (p->addr <= addr && addr + size <= p->addr + p->size) { ++st.forwarded_loads; return; }
+                overlap = p->done;
+                break;
+            }
+        }
+        if (cfg_.write_allocate)
+            for (const Pending& p : buffer_)
+                if (p.missed && p.addr / block == addr / block) filling = p.done;   // line still on its way
+        if (overlap) wait_until(overlap, kStoreBuffer, pc);
+        if (filling) wait_until(filling, kDCache, pc);
+        freeze(kDCache, pc, data_access(addr, size, false));
+    }
+    void drain(uint32_t pc) {
+        if (!buffer_.empty()) wait_until(buffer_.back().done, kStoreBuffer, pc);
+    }
     void syscall() {
         const uint32_t n = reg(17);
         if (n == 93) { exited = true; exit_code = (int)reg(10); }
@@ -148,6 +208,7 @@ private:
             if (rd) rf_.writeRF(rd, s.WB.value);
             ++st.instructions;
             charge(kUseful, s.WB.pc);
+            if (op == Op::ECALL || op == Op::FENCE) drain(s.WB.pc);   // earlier stores finish first
             if (op == Op::ECALL) { syscall(); rd = 10; }
             if (on_commit) on_commit({s.WB.pc, rd, reg(rd)});
             // ECALL and FENCE are serializing: throw away younger instructions and refetch
@@ -180,7 +241,8 @@ private:
                     if (op == Op::LB) value = (uint32_t)sext(value, 8);
                     if (op == Op::LH) value = (uint32_t)sext(value, 16);
                 }
-                freeze(kDCache, s.MEM.pc, data_access(addr, n, is_store(op)));
+                if (is_store(op)) store_access(addr, n, s.MEM.pc);
+                else load_access(addr, n, s.MEM.pc);
             }
             next.WB.pc = s.MEM.pc;
             next.WB.in = s.MEM.in;

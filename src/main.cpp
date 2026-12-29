@@ -17,7 +17,11 @@ static const char* kUsage =
     "  --block BYTES      line size (default 16)\n"
     "  --l2-penalty N --mem-penalty N   extra cycles (default 10 and 100)\n"
     "  --mul N --div N    cycles in EX (default 3 and 20)\n"
-    "  --perfect-icache --perfect-dcache\n";
+    "  --perfect-icache --perfect-dcache\n"
+    "beyond the lab design (off by default):\n"
+    "  --write-buffer N   N-entry store buffer\n"
+    "  --write-allocate   a write miss loads the line\n"
+    "  --shared-l2        one L2 for instructions and data\n";
 
 int main(int argc, char** argv) {
     Config cfg;
@@ -36,6 +40,9 @@ int main(int argc, char** argv) {
         else if (a == "--no-predictor") cfg.predictor.enabled = false;
         else if (a == "--perfect-icache") cfg.perfect_icache = true;
         else if (a == "--perfect-dcache") cfg.perfect_dcache = true;
+        else if (a == "--write-buffer") cfg.write_buffer = value(0);
+        else if (a == "--write-allocate") cfg.write_allocate = true;
+        else if (a == "--shared-l2") cfg.shared_l2 = true;
         else if (a == "--l1") cfg.icache.l1_kib = cfg.dcache.l1_kib = value(1);
         else if (a == "--l2") cfg.icache.l2_kib = cfg.dcache.l2_kib = value(1);
         else if (a == "--block") cfg.icache.block = cfg.dcache.block = value(4);

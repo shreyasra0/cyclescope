@@ -20,6 +20,7 @@ inline void print_report(const Stats& s, const std::vector<std::pair<uint32_t, s
     std::printf("\n  branches mispredicted  %llu of %llu (%.1f%%)\n", n(s.branch_mispredicts), n(s.branches), percent(s.branch_mispredicts, s.branches));
     std::printf("  jumps redirected       %llu of %llu (%.1f%%)\n", n(s.jump_mispredicts), n(s.jumps), percent(s.jump_mispredicts, s.jumps));
     std::printf("  data L1 miss rate      %.1f%%  (L2 also missed: %.1f%% of accesses)\n", percent(s.d_l1_misses, s.data_accesses), percent(s.d_l2_misses, s.data_accesses));
+    if (s.forwarded_loads) std::printf("  loads forwarded from the write buffer  %llu\n", n(s.forwarded_loads));
     std::printf("  instruction L1 misses  %.2f%%\n", percent(s.i_l1_misses, s.fetches));
 
     // group the per-address counts by function

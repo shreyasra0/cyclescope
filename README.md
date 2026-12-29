@@ -15,7 +15,13 @@ Next: the out-of-order core, then the cache replacement study.
 * Separate instruction and data caches, **each with its own L1 and L2** (the L2 is not shared).
   L1 1 KiB 2-way, L2 8 KiB 4-way, 16-byte lines, exclusive, round-robin, write-back, no allocation
   on a write miss. An L2 hit costs 10 extra cycles and memory 100, for loads and stores alike
-  (there is no write buffer).
+  (unless a write buffer is enabled).
+* Options beyond the lab design, all off by default:
+  `--write-buffer N` (stores drain one at a time, loads can be forwarded, and ecall and fence
+  wait for the buffer to empty), `--write-allocate`, and `--shared-l2` (one L2, sized by `--l2`).
+  The buffer updates cache state when a store enters it, and its drains never delay a load that
+  does not depend on them, which is slightly optimistic.
+* Writing a dirty line back to memory costs nothing.
 * Every cycle is charged to one cause and one instruction, so the parts add up to the total.
 * ecall and fence wait for older instructions and refetch younger ones.
 
@@ -37,7 +43,8 @@ installed locally with `make zig` (needs Python 3).
   after every instruction. They use a small replacement environment (`tests/env`) that reports
   results by system call; the privileged tests are not run.
 * Hand-computed cycle counts for small cases (`tests/timing`).
-* 1000 random programs in 3 hardware settings, compared with the reference.
+* 1000 random programs in 5 hardware settings, compared with the reference.
+* The cache options (`tests/cache.cpp`).
 * Each C program, at -O0 and -O2, against the native build.
 
 ## Not supported

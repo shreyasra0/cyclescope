@@ -43,7 +43,11 @@ int main() {
     plain.predictor.enabled = false;
     tiny.dcache = tiny.icache = {4, 1, 1, 2, 1};
     tiny.predictor = {true, 4, 2, 2};
-    const Config configs[] = {def, plain, tiny};
+    Config buffered = tiny, modern;
+    buffered.write_buffer = 1;
+    modern.write_buffer = 8;
+    modern.write_allocate = modern.shared_l2 = true;
+    const Config configs[] = {def, plain, tiny, buffered, modern};
     const int programs = 1000;
     for (int n = 0; n < programs; n++) {
         const auto code = make(g);
@@ -71,5 +75,5 @@ int main() {
             }
         }
     }
-    std::printf("random programs: %d passed in 3 configurations\n", programs);
+    std::printf("random programs: %d passed in 5 configurations\n", programs);
 }

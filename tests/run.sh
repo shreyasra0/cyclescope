@@ -20,7 +20,8 @@ for src in build/riscv-tests/isa/rv32ui/*.S build/riscv-tests/isa/rv32um/*.S; do
     # --check: the pipeline is compared with the reference after every instruction
     if asm -Itests/env -Ibuild/riscv-tests/isa/macros/scalar "$src" -o build/isa/$name \
        && ./rvsim --check build/isa/$name >/dev/null 2>build/isa/$name.log \
-       && ./rvsim --check --no-predictor build/isa/$name >/dev/null 2>>build/isa/$name.log; then
+       && ./rvsim --check --no-predictor build/isa/$name >/dev/null 2>>build/isa/$name.log \
+       && ./rvsim --check --write-buffer 4 --write-allocate --shared-l2 build/isa/$name >/dev/null 2>>build/isa/$name.log; then
         pass=$((pass+1))
     else
         fail=$((fail+1)); echo "FAIL $name: $(cat build/isa/$name.log 2>/dev/null)"
@@ -39,7 +40,7 @@ for src in tests/timing/*.S; do
         key=${e%=*}
         case $key in
             cycles) k=cycles ;; useful) k=cause0 ;; loaduse) k=cause1 ;; branch) k=cause2 ;; jump) k=cause3 ;;
-            muldiv) k=cause4 ;; icache) k=cause5 ;; dcache) k=cause6 ;; system) k=cause7 ;; start) k=cause8 ;;
+            muldiv) k=cause4 ;; icache) k=cause5 ;; dcache) k=cause6 ;; system) k=cause7 ;; start) k=cause8 ;; storebuf) k=cause9 ;;
         esac
         got=$(awk -v k=$k '$1==k {print $2}' build/timing/$name.out)
         [ "$got" = "${e#*=}" ] || { echo "FAIL timing $name: $key expected ${e#*=}, got $got"; ok=0; }
@@ -50,6 +51,8 @@ echo "timing cases: $pass passed"
 
 ${CXX:-c++} -std=c++20 -O2 tests/random.cpp -o build/random 2>build/random.log || { cat build/random.log; exit 1; }
 ./build/random || fail=$((fail+1))
+${CXX:-c++} -std=c++20 -O2 tests/cache.cpp -o build/cachetest
+./build/cachetest || fail=$((fail+1))
 
 for src in programs/*.c; do
     n=$(basename "$src" .c)
@@ -61,6 +64,8 @@ for src in programs/*.c; do
            && grep -v -e '^cycles' -e '^cause' build/$n.out | cmp -s - build/$n.expected; then
             echo "ok   $n -$opt"
         else echo "FAIL $n -$opt: $(cat build/$n.log)"; fail=$((fail+1)); fi
+        ./rvsim --check --stats --write-buffer 8 --write-allocate --shared-l2 build/$n-$opt.elf >/dev/null 2>build/$n.log \
+            || { echo "FAIL $n -$opt with the new options: $(cat build/$n.log)"; fail=$((fail+1)); }
     done
 done
 [ $fail -eq 0 ] && echo PASS

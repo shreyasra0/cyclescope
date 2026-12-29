@@ -2,6 +2,7 @@
 // Two-level exclusive cache from the cache lab (cachesimulator.cpp): round-robin replacement,
 // write-back, no allocation on a write miss. The Cache wrapper at the bottom adapts it to the
 // pipeline. Only tags and state are modeled; the data lives in Memory.
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,16 +35,16 @@ class cache
 {
     int blockSizeInBytes = 0;
     vector<set> L1;
-    vector<set> L2;
+    std::shared_ptr<vector<set>> l2_store;   // two caches may share one L2
+    vector<set>& L2;
 
 public:
     int memoryState = NOWRITEMEM;
-
-    cache(){
-    }
+    std::shared_ptr<vector<set>> l2() const { return l2_store; }
 
     cache(int L1BlockSize, int L1Associativity, int L1SizeInKiB,
-          int L2BlockSize, int L2Associativity, int L2SizeInKiB){
+          int L2Associativity, int L2SizeInKiB, std::shared_ptr<vector<set>> shared = nullptr)
+        : l2_store(shared ? shared : std::make_shared<vector<set>>()), L2(*l2_store){
         blockSizeInBytes = L1BlockSize;
 
         long long L1TotalBlocks = (long long)L1SizeInKiB * 1024 / blockSizeInBytes;
@@ -62,6 +63,7 @@ public:
                 L1[setNumber].ways[wayNumber].data.assign(blockSizeInBytes, 0);
             }
         }
+        if (shared) return;
         long long L2TotalBlocks = (long long)L2SizeInKiB * 1024 / blockSizeInBytes;
         int L2NumberOfWays = L2Associativity;
         if (L2Associativity == 0)
@@ -213,11 +215,18 @@ enum class Served { L1, L2, Memory };
 
 class Cache {
     lab::cache c_;
+    bool allocate_;   // on a write miss, bring the line into L1
 public:
-    explicit Cache(const CacheConfig& c) : c_(c.block, c.l1_ways, c.l1_kib, c.block, c.l2_ways, c.l2_kib) {}
+    // share: a cache whose L2 this one should use instead of its own
+    explicit Cache(const CacheConfig& c, bool write_allocate = false, const Cache* share = nullptr)
+        : c_(c.block, c.l1_ways, c.l1_kib, c.l2_ways, c.l2_kib, share ? share->c_.l2() : nullptr),
+          allocate_(write_allocate) {}
     Served write(unsigned addr) {
         if (c_.write(addr) == WH) return Served::L1;
-        return c_.writeL2(addr) == WH ? Served::L2 : Served::Memory;
+        if (!allocate_) return c_.writeL2(addr) == WH ? Served::L2 : Served::Memory;
+        const Served from = c_.readL2(addr) == RH ? Served::L2 : Served::Memory;
+        c_.write(addr);   // now present: mark it dirty
+        return from;
     }
     Served read(unsigned addr) {
         if (c_.readL1(addr) == RH) return Served::L1;
