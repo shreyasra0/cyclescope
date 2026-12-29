@@ -1,0 +1,8 @@
+#!/bin/sh
+# RISC-V C compiler. Uses the Zig compiler from .venv if installed (`make zig`), else clang + lld.
+root=$(cd "$(dirname "$0")/.." && pwd)
+if [ -x "$root/.venv/bin/python" ] && "$root/.venv/bin/python" -c 'import ziglang' 2>/dev/null; then
+    exec "$root/.venv/bin/python" -m ziglang cc -target riscv32-freestanding \
+        -mcpu=generic_rv32+m+zifencei -fno-sanitize=undefined "$@"
+fi
+exec clang --target=riscv32 -march=rv32im_zifencei -mabi=ilp32 -fuse-ld=lld "$@"

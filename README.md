@@ -9,7 +9,8 @@ Next: the pipeline, caches and branch predictor; then the out-of-order core; the
 cache replacement study.
 
 ## Build and test
-Needs g++ (C++20), clang with the RISC-V target, lld, make and git.
+Needs a C++20 compiler, make, git, and a RISC-V C compiler: either clang with lld, or Zig,
+installed locally with `make zig` (needs Python 3).
 
     make
     ./rvsim build/sort-O2.elf

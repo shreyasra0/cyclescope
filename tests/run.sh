@@ -13,7 +13,7 @@ mkdir -p build/isa
 pass=0; fail=0
 for src in build/riscv-tests/isa/rv32ui/*.S build/riscv-tests/isa/rv32um/*.S; do
     name=$(basename "$(dirname "$src")")-$(basename "$src" .S)
-    if clang --target=riscv32 -march=rv32im_zifencei -mabi=ilp32 -mno-relax -nostdlib -static -fuse-ld=lld \
+    if sh tools/rvcc -mno-relax -nostdlib -static \
          -Itests/env -Ibuild/riscv-tests/isa/macros/scalar -Wl,-T,runtime/link.ld "$src" -o build/isa/$name \
        && ./rvsim build/isa/$name >/dev/null 2>build/isa/$name.log; then
         pass=$((pass+1))
