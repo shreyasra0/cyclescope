@@ -1,17 +1,88 @@
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <string>
 #include "cpu.hpp"
 #include "elf.hpp"
+#include "pipeline.hpp"
+#include "report.hpp"
+
+static const char* kUsage =
+    "usage: rvsim [options] program.elf\n"
+    "  --check            run the single-cycle reference alongside and compare every instruction\n"
+    "  --functional       reference only, no timing\n"
+    "  --stats            print plain cycle counts (for scripts)\n"
+    "  --no-predictor     always fetch the next address\n"
+    "  --l1 KIB --l2 KIB  data and instruction cache sizes (default 1 and 8)\n"
+    "  --block BYTES      line size (default 16)\n"
+    "  --l2-penalty N --mem-penalty N   extra cycles (default 10 and 100)\n"
+    "  --mul N --div N    cycles in EX (default 3 and 20)\n"
+    "  --perfect-icache --perfect-dcache\n";
 
 int main(int argc, char** argv) {
-    if (argc != 2) { std::fprintf(stderr, "usage: rvsim program.elf\n"); return 2; }
+    Config cfg;
+    bool check = false, functional = false, stats = false;
+    std::string path;
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        auto value = [&](int min) {
+            const int v = i + 1 < argc ? std::atoi(argv[++i]) : -1;
+            if (v < min) { std::fprintf(stderr, "rvsim: bad value for %s\n", a.c_str()); std::exit(2); }
+            return v;
+        };
+        if (a == "--check") check = true;
+        else if (a == "--functional") functional = true;
+        else if (a == "--stats") stats = true;
+        else if (a == "--no-predictor") cfg.predictor.enabled = false;
+        else if (a == "--perfect-icache") cfg.perfect_icache = true;
+        else if (a == "--perfect-dcache") cfg.perfect_dcache = true;
+        else if (a == "--l1") cfg.icache.l1_kib = cfg.dcache.l1_kib = value(1);
+        else if (a == "--l2") cfg.icache.l2_kib = cfg.dcache.l2_kib = value(1);
+        else if (a == "--block") cfg.icache.block = cfg.dcache.block = value(4);
+        else if (a == "--l2-penalty") cfg.l2_penalty = value(0);
+        else if (a == "--mem-penalty") cfg.memory_penalty = value(0);
+        else if (a == "--mul") cfg.mul_latency = value(1);
+        else if (a == "--div") cfg.div_latency = value(1);
+        else if (a[0] != '-' && path.empty()) path = a;
+        else { std::fputs(kUsage, stderr); return 2; }
+    }
+    if (path.empty()) { std::fputs(kUsage, stderr); return 2; }
     try {
-        Cpu cpu;
-        cpu.reset(load_elf(argv[1], cpu.mem));
-        cpu.run();
-        std::fwrite(cpu.output.data(), 1, cpu.output.size(), stdout);
-        std::fprintf(stderr, "[%llu instructions, exit code %d]\n", (unsigned long long)cpu.instructions, cpu.exit_code);
-        return cpu.exit_code;
+        if (functional) {
+            Cpu cpu;
+            cpu.reset(load_elf(path, cpu.mem));
+            cpu.run();
+            std::fwrite(cpu.output.data(), 1, cpu.output.size(), stdout);
+            std::fprintf(stderr, "[%llu instructions, exit code %d]\n", (unsigned long long)cpu.instructions, cpu.exit_code);
+            return cpu.exit_code;
+        }
+        Pipeline pipe(cfg);
+        const uint32_t entry = load_elf(path, pipe.mem);
+        Cpu ref;
+        if (check) {
+            ref.reset(load_elf(path, ref.mem));
+            pipe.on_commit = [&](const Commit& c) {
+                const uint32_t expected_pc = ref.pc;
+                ref.step();
+                if (c.pc != expected_pc || (c.rd && c.value != ref.reg(c.rd)))
+                    throw std::runtime_error("differs from the reference at pc " + std::to_string(expected_pc));
+            };
+        }
+        pipe.run(entry);
+        if (check) {
+            bool same = ref.exited && ref.output == pipe.output && ref.exit_code == pipe.exit_code;
+            for (unsigned r = 0; r < 32; r++) same = same && ref.reg(r) == pipe.reg(r);
+            for (uint32_t a = 0; a < ref.mem.size(); a += 4) same = same && ref.mem.load(a, 4) == pipe.mem.load(a, 4);
+            if (!same) throw std::runtime_error("final state differs from the reference");
+        }
+        std::fwrite(pipe.output.data(), 1, pipe.output.size(), stdout);
+        if (stats) {
+            std::printf("cycles %llu\n", (unsigned long long)pipe.st.cycles);
+            for (int c = 0; c < kCauses; c++) std::printf("cause%d %llu\n", c, (unsigned long long)pipe.st.breakdown[c]);
+        } else {
+            print_report(pipe.st, load_functions(path));
+        }
+        return pipe.exit_code;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "rvsim: %s\n", e.what());
         return 1;

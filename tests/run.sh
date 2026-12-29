@@ -1,5 +1,6 @@
 #!/bin/sh
-# 1. official RISC-V instruction tests  2. C programs: simulator output against native output
+# 1. official RISC-V instruction tests   2. hand-computed cycle counts
+# 3. random programs                     4. C programs against their native output
 set -e
 cd "$(dirname "$0")/.."
 PIN=d11abcf43810c3f3abcb3e033d4b7de165cd07e7
@@ -9,28 +10,57 @@ if [ ! -d build/riscv-tests ]; then
     git -C build/riscv-tests fetch -q --depth 1 https://github.com/riscv-software-src/riscv-tests $PIN
     git -C build/riscv-tests checkout -q FETCH_HEAD
 fi
-mkdir -p build/isa
-pass=0; fail=0
+mkdir -p build/isa build/timing
+fail=0
+asm() { sh tools/rvcc -mno-relax -nostdlib -static "$@" -Wl,-T,runtime/link.ld; }
+
+pass=0
 for src in build/riscv-tests/isa/rv32ui/*.S build/riscv-tests/isa/rv32um/*.S; do
     name=$(basename "$(dirname "$src")")-$(basename "$src" .S)
-    if sh tools/rvcc -mno-relax -nostdlib -static \
-         -Itests/env -Ibuild/riscv-tests/isa/macros/scalar -Wl,-T,runtime/link.ld "$src" -o build/isa/$name \
-       && ./rvsim build/isa/$name >/dev/null 2>build/isa/$name.log; then
+    # --check: the pipeline is compared with the reference after every instruction
+    if asm -Itests/env -Ibuild/riscv-tests/isa/macros/scalar "$src" -o build/isa/$name \
+       && ./rvsim --check build/isa/$name >/dev/null 2>build/isa/$name.log \
+       && ./rvsim --check --no-predictor build/isa/$name >/dev/null 2>>build/isa/$name.log; then
         pass=$((pass+1))
     else
         fail=$((fail+1)); echo "FAIL $name: $(cat build/isa/$name.log 2>/dev/null)"
     fi
 done
-echo "instruction tests: $pass passed, $fail failed"
+echo "instruction tests: $pass passed"
+
+pass=0
+for src in tests/timing/*.S; do
+    name=$(basename "$src" .S)
+    asm "$src" -o build/timing/$name
+    flags=$(sed -n 's/^# flags: //p' "$src")
+    ./rvsim --stats $flags build/timing/$name > build/timing/$name.out
+    ok=1
+    for e in $(sed -n 's/^# expect: //p' "$src"); do
+        key=${e%=*}
+        case $key in
+            cycles) k=cycles ;; useful) k=cause0 ;; loaduse) k=cause1 ;; branch) k=cause2 ;; jump) k=cause3 ;;
+            muldiv) k=cause4 ;; icache) k=cause5 ;; dcache) k=cause6 ;; system) k=cause7 ;; start) k=cause8 ;;
+        esac
+        got=$(awk -v k=$k '$1==k {print $2}' build/timing/$name.out)
+        [ "$got" = "${e#*=}" ] || { echo "FAIL timing $name: $key expected ${e#*=}, got $got"; ok=0; }
+    done
+    if [ $ok = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
+done
+echo "timing cases: $pass passed"
+
+${CXX:-c++} -std=c++20 -O2 tests/random.cpp -o build/random 2>build/random.log || { cat build/random.log; exit 1; }
+./build/random || fail=$((fail+1))
+
 for src in programs/*.c; do
     n=$(basename "$src" .c)
-    cc -O2 -Iruntime "$src" -o build/$n.native
+    ${CC:-cc} -O2 -Iruntime "$src" -o build/$n.native
     ./build/$n.native > build/$n.expected
     for opt in O0 O2; do
         make -s build/$n-$opt.elf
-        ./rvsim build/$n-$opt.elf > build/$n.got 2>build/$n.log
-        if cmp -s build/$n.expected build/$n.got; then echo "ok   $n -$opt  $(cat build/$n.log)"
-        else echo "FAIL $n -$opt"; fail=$((fail+1)); fi
+        if ./rvsim --check --stats build/$n-$opt.elf > build/$n.out 2>build/$n.log \
+           && grep -v -e '^cycles' -e '^cause' build/$n.out | cmp -s - build/$n.expected; then
+            echo "ok   $n -$opt"
+        else echo "FAIL $n -$opt: $(cat build/$n.log)"; fail=$((fail+1)); fi
     done
 done
 [ $fail -eq 0 ] && echo PASS

@@ -4,22 +4,41 @@ A RISC-V (RV32IM) processor simulator. Goal: run a C program on a chosen hardwar
 show where the cycles go.
 
 ## Status
-Done: the single-cycle reference. It executes programs but does not count cycles yet.
-Next: the pipeline, caches and branch predictor; then the out-of-order core; then the
-cache replacement study.
+Done: the single-cycle reference and a five-stage pipeline with caches and branch prediction.
+Next: the out-of-order core, then the cache replacement study.
+
+## The model
+* Five stages (IF ID EX MEM WB) with forwarding; one stall after a load whose value is used at once.
+* Branches and jumps resolve in EX, so a wrong guess costs 2 cycles.
+* Local two-level direction predictor, 64-entry branch target buffer, 8-entry return address stack.
+* Multiply takes 3 cycles in EX, divide 20.
+* Separate instruction and data caches, **each with its own L1 and L2** (the L2 is not shared).
+  L1 1 KiB 2-way, L2 8 KiB 4-way, 16-byte lines, exclusive, round-robin, write-back, no allocation
+  on a write miss. An L2 hit costs 10 extra cycles and memory 100, for loads and stores alike
+  (there is no write buffer).
+* Every cycle is charged to one cause and one instruction, so the parts add up to the total.
+* ecall and fence wait for older instructions and refetch younger ones.
+
+The default caches are very small, so programs spend much of their time on data misses. Try
+`--l1 32 --l2 256`. Cycle counts are for comparing designs, not for predicting a real chip.
 
 ## Build and test
 Needs a C++20 compiler, make, git, and a RISC-V C compiler: either clang with lld, or Zig,
 installed locally with `make zig` (needs Python 3).
 
     make
-    ./rvsim build/sort-O2.elf
+    ./rvsim build/sort-O2.elf              # where the cycles went
+    ./rvsim --check build/sort-O2.elf      # and compare with the reference
+    ./rvsim --l1 32 --l2 256 build/matmul-O2.elf
     make test        # first run downloads the official riscv-tests (pinned commit)
 
 ## What the tests check
-* The official rv32ui and rv32um instruction tests, with a small replacement environment
-  (`tests/env`) that reports results by system call. The privileged tests are not run.
-* Each C program, at -O0 and -O2, prints the same output as the native build.
+* The official rv32ui and rv32um instruction tests on the pipeline, compared with the reference
+  after every instruction. They use a small replacement environment (`tests/env`) that reports
+  results by system call; the privileged tests are not run.
+* Hand-computed cycle counts for small cases (`tests/timing`).
+* 1000 random programs in 3 hardware settings, compared with the reference.
+* Each C program, at -O0 and -O2, against the native build.
 
 ## Not supported
 Floating point, atomics, compressed instructions, CSRs, interrupts, virtual memory, an
