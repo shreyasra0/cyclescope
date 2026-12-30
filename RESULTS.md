@@ -327,6 +327,50 @@ were set for large caches: `shadow3` samples at most 32 sets, and SHiP gets its 
 * SHiP does better here than on the small programs, relative to DRRIP.
 * On some traces nothing matters: the data fits, or almost nothing is ever reused.
 
+**Traces.** One region of each of five SPEC CPU 2017 programs, from the public copy at
+https://zenodo.org/records/15104056 (`sh tools/traces.sh`).
+
+**Results.** L2 here means the 2 MiB last-level cache. Misses per thousand instructions (MPKI):
+
+| Trace | LRU | DRRIP | `duel3` | `shadow3` | SHiP | Belady |
+|---|---|---|---|---|---|---|
+| `mcf` | 18.70 | 17.50 | 17.54 | 17.44 | **16.55** | 14.76 |
+| `omnetpp` | 10.57 | 10.50 | 10.55 | 10.45 | **10.27** | 7.87 |
+| `xalancbmk` | 1.41 | 1.32 | 1.44 | 1.25 | **1.16** | 1.03 |
+| `cam4` | 4.34 | 4.10 | 4.41 | 4.35 | **3.61** | 2.15 |
+| `wrf` | 0.03 | 0.03 | 0.03 | 0.03 | 0.03 | 0.03 |
+
+Change in misses against LRU:
+
+| Trace | DRRIP | `duel3` | `shadow3` | SHiP | Belady |
+|---|---|---|---|---|---|
+| `mcf` | -6.4% | -6.2% | -6.7% | -11.5% | -21.1% |
+| `omnetpp` | -0.6% | -0.1% | -1.1% | -2.8% | -25.5% |
+| `xalancbmk` | -6.1% | +1.9% | -11.5% | -17.4% | -26.9% |
+| `cam4` | -5.5% | +1.7% | +0.1% | -16.8% | -50.5% |
+
+**Predictions against results:**
+
+| Prediction | Outcome |
+|---|---|
+| No policy is best on every trace | **Wrong.** SHiP has the fewest misses on all four where policies differ |
+| Belady is far below all of them | Mostly held: 11% to 41% fewer misses than SHiP |
+| `shadow3` within 5% of the better of LRU and DRRIP | Held on four; **failed on `cam4`** (5.9% more) |
+| SHiP does better here than on the small programs | Held, strongly |
+| On some traces nothing matters | Held: `wrf` misses only on first use |
+
+**What this changes.** The ranking from the small programs did not carry over. There SHiP was
+the worst design on three of the seven; here it is the best. `shadow3`, which looked best on the
+small programs, beats DRRIP on three traces and loses to it on `cam4`, and trails SHiP on all.
+
+**Open.** Why `shadow3` stays at LRU's level on `cam4`, where SRRIP does 6% better, is not
+known. Unrepresentative sample sets (32 of 2,048) are one possibility, not tested. Why SHiP does
+so much better here is also untested: these programs have many more memory instructions to tell
+apart than the small ones, which is a plausible reason.
+
+**Limits.** Five programs, one region each. Data accesses only, no write-backs, no prefetcher.
+Misses, not cycles.
+
 ## Planned investigations
 
 2. **Matrix multiply:** loop order against a bigger cache. Which buys more?

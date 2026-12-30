@@ -6,23 +6,22 @@ hardware design, and it shows **where every cycle went**.
 It models a five-stage pipeline and an out-of-order core (register renaming, reorder buffer,
 load-store queue with speculation), with branch prediction and two levels of cache.
 
-## Main result: one replacement policy does not fit all
+## Main result: what won on small programs did not win on benchmarks
 
-DRRIP, a well-known cache replacement policy, cuts run time by up to a third against
-least-recently-used (LRU), but makes a linked-list traversal 28% slower. Letting the cache also
-fall back to LRU ("three-way duel") keeps nearly all of the gain, and the list loses only 2%.
+I compared cache replacement policies twice: on small C programs with an 8 KiB cache, and on
+SPEC CPU 2017 traces with a 2 MiB cache.
 
-![Change in run time against LRU for DRRIP and the three-way duel](docs/replacement.png)
+![L2 misses against LRU for three policies, on small programs and on SPEC traces](docs/replacement.png)
 
-* **Why DRRIP hurts the list:** each line is used twice in quick succession, then not for a long
-  time. DRRIP keeps such lines after they are dead.
-* **Where the three-way duel fails:** it judges the policies on a few sample sets. Binary search
-  puts 38% of its misses into one of them, which is fixed to LRU, so it gains nothing there.
-* **What this does not show:** the programs and caches are small (8 KiB L2). Whether the result
-  holds on standard benchmarks and realistic sizes is untested.
+* **Small programs:** a design of mine, `shadow3`, was at or near the best on most. It picks
+  between LRU and two other policies by trying all three on sample sets.
+* **SPEC traces:** SHiP, a published policy, had the fewest misses on every trace where the
+  policy mattered, although it was the worst of the three on three of the seven small programs.
+* **The lesson:** a design judged only on programs written for the study can look much better
+  than it is.
 
-Predictions, all numbers, and the SHiP policy for comparison: [RESULTS.md](RESULTS.md),
-investigations 5 and 6.
+Predictions (including the wrong one), all numbers and limits: [RESULTS.md](RESULTS.md),
+investigations 5 to 8.
 
 ## Try it
 Needs a C++20 compiler, make, git, and a RISC-V C compiler: clang with lld, or Zig, installed
