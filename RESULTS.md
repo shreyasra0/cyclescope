@@ -400,7 +400,7 @@ signature run or wider trace set existed yet:
 4. Averaged over the wider set, SHiP still has fewer misses than DRRIP and `shadow3` at every
    cache size.
 
-### Results so far (the SPEC runs are still to do)
+### Checking the simulator and the setup
 
 **Is the simulator right?** `tools/champsim_check.py` runs the same made-up traces through this
 simulator and through ChampSim, at the same cache geometry. LLC misses:
@@ -464,6 +464,45 @@ one signature has 47% more misses than LRU instead of 17% fewer: there the addre
 everything. On the other six, taking the address away changes little or even helps. A known
 weakness of `pc_info`, noticed before the SPEC runs: it counts only changed guesses, so it
 reads 0 when instructions differ in how often their lines are reused but all stay below half.
+
+### The wider set: 19 traces, four cache sizes
+
+Data: `results/spec.csv`; `python3 tools/analyze.py` writes `results/summary.md`. 10 traces
+have at least 1 MPKI under LRU at 2 MiB. On the other 9 the policies barely differ there.
+
+Misses against LRU, geometric mean of the 10:
+
+| LLC | SRRIP | DRRIP | duel3 | shadow3 | SHiP | SHiP, one signature | Belady |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 MiB | -1.6% | -0.8% | +0.8% | -0.5% | -3.9% | +2.5% | -20.9% |
+| 2 MiB | -2.5% | -2.5% | -0.6% | -3.1% | -5.8% | +0.6% | -21.4% |
+| 4 MiB | -1.7% | -3.4% | -3.2% | -4.1% | -5.8% | -0.3% | -17.8% |
+| 8 MiB | -0.1% | -1.8% | -1.2% | -1.6% | -2.0% | +1.0% | -10.3% |
+
+| Prediction | Outcome |
+|---|---|
+| 1. One signature loses most of SHiP's lead | Held on 2 of the 3 traces with a lead; on `xalancbmk` most of it stayed |
+| 2. The lead rises with `pc_info` (0.5 or more) | **Wrong:** rank correlation 0.10 |
+| 3. Small programs where SHiP did badly have low `pc_info` | Held (0.29 or less, SPEC median 0.66), but it explains little given 2 |
+| 4. SHiP averages best at every size | Held |
+
+* **SHiP is best on average, not on every trace.** At 2 MiB it has the fewest misses on 5 of
+  the 10 (`mcf`, `omnetpp`, `xalancbmk`, `cam4`, `xz`). SRRIP, DRRIP or LRU lead on the others.
+  The five traces of investigation 8 suggested otherwise, and its "wrong" prediction, that no
+  policy would be best everywhere, holds on the wider set.
+* **The instruction address is where SHiP's average gain comes from.** With one signature it
+  goes from 5.8% fewer misses than LRU to 0.6% more. Not on every trace: on `roms` it does
+  better without the address.
+* **Why `pc_info` failed.** It measures whether the address predicts reuse, not whether there
+  is anything to gain. On `fotonik3d` it is 0.98, but LRU is already at Belady's limit. A look
+  made after seeing the data: SHiP's lead has rank correlation 0.5 with the gap between LRU
+  and Belady. With 10 traces that is too weak to claim; it is an idea to test on other traces.
+* **`shadow3`** averages second or third best at 2, 4 and 8 MiB and is at most 0.1% worse than
+  LRU on any trace at 2 MiB. At 1 MiB it is 17% worse than LRU on `cam4`, so it is not safe
+  in general.
+
+Limits: one stretch of 80 million instructions per benchmark, one trace each, 10 traces in the
+averages, no prefetcher, misses and not running time.
 
 ## Planned investigations
 

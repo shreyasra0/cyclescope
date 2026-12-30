@@ -6,19 +6,22 @@ hardware design, and it shows **where every cycle went**.
 It models a five-stage pipeline and an out-of-order core (register renaming, reorder buffer,
 load-store queue with speculation), with branch prediction and two levels of cache.
 
-## Main result: check the setup before blaming the benchmarks
+## Main result: SHiP wins on average, through the instruction address
 
-I compared cache replacement policies twice: on small C programs with an 8 KiB cache, and on
-SPEC CPU 2017 traces with a 2 MiB cache.
+I compared cache replacement policies on 19 SPEC CPU 2017 traces at four cache sizes, and on
+small C programs.
 
-![L2 misses against LRU for three policies, on small programs and on SPEC traces](docs/replacement.png)
+![Misses against LRU for three policies, on small programs and on SPEC traces](docs/replacement.png)
 
-* **SPEC traces:** SHiP, a published policy, had the fewest misses on every trace where the
-  policy mattered.
-* **Small programs:** a design of mine, `shadow3`, is slightly ahead.
-* **A mistake I found:** at first SHiP looked far worse on the small programs. They used
-  16-byte lines and the traces 64-byte lines. With 64-byte lines for both, SHiP's worst case
-  (a linked list) becomes a tie for best.
+* **Average:** SHiP, a published policy, had the fewest misses at every size (5.8% below LRU
+  at 2 MiB, over the 10 traces where misses matter).
+* **Not everywhere:** at 2 MiB it was best on 5 of those 10.
+* **Why it wins:** told that every access comes from one instruction, SHiP loses the whole
+  average gain.
+* **My design:** `shadow3` averages second or third at 2 MiB and above, but falls well behind
+  LRU on one trace at 1 MiB.
+* **Two mistakes I found:** the small programs first used a different line size from the
+  traces, and conclusions from my first five traces did not all survive nineteen.
 * **Checked against ChampSim:** LRU misses agree within 0.7% on made-up traces. The check also
   turned up a fault in ChampSim's SRRIP.
 

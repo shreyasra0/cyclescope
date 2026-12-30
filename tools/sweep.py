@@ -80,9 +80,10 @@ def main():
     if args.list:
         listing = json.load(open(args.list))
     else:
-        r = subprocess.run(['curl', '-fsSL', RECORD], capture_output=True)
+        print('reading the file list from Zenodo (up to 2 minutes)...', flush=True)
+        r = subprocess.run(['curl', '-fsSL', '--max-time', '120', RECORD], capture_output=True, text=True)
         if r.returncode:
-            sys.exit('could not read the file list from Zenodo')
+            sys.exit(f'could not read the file list from Zenodo: {r.stderr.strip()}')
         listing = json.loads(r.stdout)
     files = select(listing)
     if not files:
