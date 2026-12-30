@@ -13,10 +13,12 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include "alu.hpp"
 #include "cache.hpp"
 #include "isa.hpp"
 #include "memory.hpp"
+#include "ring.hpp"
 #include "pipeline.hpp"   // Config, Commit, and the lab register file through cpu.hpp
 #include "predictor.hpp"
 
@@ -86,7 +88,7 @@ public:
 
     explicit OutOfOrder(const Config& c = {})
         : cfg_(c), icache_(c.icache), dcache_(c.dcache, c.write_allocate, c.shared_l2 ? &icache_ : nullptr),
-          front_(c.predictor) {
+          front_(c.predictor), rob_(std::max(c.rob_size, 1)) {
         if (c.shared_l2) {   // the shared L2 takes the data cache's L2 size
             CacheConfig i = c.icache;
             i.l2_ways = c.dcache.l2_ways; i.l2_kib = c.dcache.l2_kib; i.l2_policy = c.dcache.l2_policy;
@@ -121,8 +123,14 @@ private:
     Cache icache_, dcache_;
     Frontend front_;
     RF rf_;
-    std::deque<Entry> rob_;                       // oldest at the front; seq numbers are consecutive
+    Ring<Entry> rob_;                             // oldest at the front; seq numbers are consecutive
     std::array<uint64_t, 32> map_{};              // register -> seq of its newest writer
+    // Work lists, so that a cycle does not have to search the whole buffer. All hold seq
+    // numbers, oldest first.
+    std::vector<uint64_t> pending_;               // issued, not yet started (cleared out lazily)
+    std::vector<uint64_t> executing_;             // started, result not yet written
+    std::deque<uint64_t> stores_, barriers_;      // stores and ecall/fence now in the buffer
+    int waiting_ = 0;                             // entries holding a reservation station
     std::deque<Fetched> queue_;                   // fetched, not yet issued
     std::deque<Pending> buffer_;                  // committed stores on their way to memory
     std::unordered_map<uint32_t, uint64_t> filling_;   // line -> when its load miss completes
@@ -206,9 +214,12 @@ private:
                 st.squashed += rob_.size() - 1;
                 rob_.clear();
                 map_.fill(kNone);
+                pending_.clear(); executing_.clear(); stores_.clear(); barriers_.clear();
+                waiting_ = 0;
                 redirect(next, oSystem);
                 break;
             }
+            if (is_store(op)) stores_.pop_front();
             rob_.pop_front();
             if (exited) return;
         }
@@ -235,30 +246,44 @@ private:
     // Finished results go out on the common data bus, oldest first, `width` per cycle.
     void write_results() {
         int bus = cfg_.width;
-        for (Entry& e : rob_) {
-            if (bus == 0) break;
-            if (!e.started || e.written || e.finish >= now_) continue;
+        size_t kept = 0;
+        for (size_t i = 0; i < executing_.size(); i++) {
+            const uint64_t seq = executing_[i];
+            Entry& e = *find(seq);
+            if (bus == 0 || e.finish >= now_) { executing_[kept++] = seq; continue; }
             e.written = true;
             e.written_at = now_;
             --bus;
-            for (Entry& w : rob_)
+            --waiting_;
+            // only instructions that have not started can still be waiting for a value
+            for (uint64_t other : pending_) {
+                Entry& w = *find(other);
                 for (Source* s : {&w.a, &w.b})
-                    if (s->tag == e.seq) { s->tag = kNone; s->value = e.value; s->ready_at = now_ + 1; }
+                    if (s->tag == seq) { s->tag = kNone; s->value = e.value; s->ready_at = now_ + 1; }
+            }
         }
+        executing_.resize(kept);
+    }
+    void start(Entry& e, uint64_t finish) {
+        e.started = true;
+        e.execute_at = now_;
+        e.finish = finish;
+        executing_.insert(std::upper_bound(executing_.begin(), executing_.end(), e.seq), e.seq);
     }
 
     /* ------------------------------ execute ----------------------------- */
     bool ready(const Source& s) const { return s.tag == kNone && s.ready_at <= now_; }
     void execute() {
         int alus = cfg_.width, ports = cfg_.mem_ports;
-        bool older_store = false, older_barrier = false;
-        for (size_t k = 0; k < rob_.size(); k++) {
+        std::erase_if(pending_, [&](uint64_t seq) { return find(seq)->started; });
+        // a squash in the middle of the loop removes younger seqs from the end of the list
+        for (size_t i = 0; i < pending_.size(); i++) {
+            const size_t k = pending_[i] - rob_.front().seq;
             Entry& e = rob_[k];
             const Op op = e.in.op;
-            const bool had_store = older_store, had_barrier = older_barrier;
-            older_store = older_store || is_store(op);
-            older_barrier = older_barrier || serializes(op);
-            if (e.started || e.issued >= now_) continue;
+            const bool had_store = !stores_.empty() && stores_.front() < e.seq;
+            const bool had_barrier = !barriers_.empty() && barriers_.front() < e.seq;
+            if (e.issued >= now_) continue;
             if (is_store(op)) {
                 // the address and the data are separate: the address is often known first
                 if (!e.address_known) {
@@ -272,8 +297,7 @@ private:
                 }
                 if (!ready(e.b)) continue;
                 e.store = e.b.value;
-                e.started = true;
-                e.execute_at = e.finish = now_;
+                start(e, now_);
                 continue;
             }
             if (!ready(e.a) || !ready(e.b)) continue;
@@ -283,7 +307,7 @@ private:
             if (is_load(op)) {
                 if (had_barrier || ports == 0) continue;
                 if (cfg_.loads == LoadPolicy::Strict && (had_store || stored_at_ == now_)) continue;
-                if (!start_load(e, k, a + imm, latency)) continue;
+                if (!start_load(e, a + imm, latency)) continue;
                 --ports;
             } else if (is_muldiv(op)) {
                 const bool divide = op >= Op::DIV;
@@ -309,9 +333,7 @@ private:
                     default: e.value = alu(op, a, b); break;
                 }
             }
-            e.started = true;
-            e.execute_at = now_;
-            e.finish = now_ + latency - 1;
+            start(e, now_ + latency - 1);
             if (is_branch(op) || op == Op::JAL || op == Op::JALR) {
                 if (resolve(e, target)) return;     // younger entries are gone
             } else if (target != e.predicted && !serializes(op) && !e.fault) {
@@ -320,16 +342,16 @@ private:
             }
         }
     }
-    // Returns false if the load cannot start yet. k is its position in the reorder buffer.
-    bool start_load(Entry& e, size_t k, uint32_t addr, int& latency) {
+    // Returns false if the load cannot start yet.
+    bool start_load(Entry& e, uint32_t addr, int& latency) {
         const int n = size_of(e.in.op);
         e.address = addr;
         if (addr > mem.size() - n) { e.fault = true; return true; }   // only an error if it commits
 
         // 1. the older stores still in the queue, youngest first
-        for (size_t j = k; j-- > 0;) {
-            const Entry& s = rob_[j];
-            if (!is_store(s.in.op)) continue;
+        for (size_t j = stores_.size(); j-- > 0;) {
+            if (stores_[j] >= e.seq) continue;
+            const Entry& s = *find(stores_[j]);
             // An address computed this cycle is not visible to the Wait policy yet. A speculating
             // load must still look at it, because the store has already checked for wrong loads.
             if (!s.address_known || (cfg_.loads != LoadPolicy::Speculate && s.address_at >= now_)) {
@@ -419,11 +441,19 @@ private:
     }
     // Discard everything younger than entry `keep` and restart fetch at target.
     void recover(uint64_t keep, uint32_t target, OooCause why) {
-        while (rob_.back().seq > keep) { rob_.pop_back(); ++st.squashed; }
+        while (rob_.back().seq > keep) {
+            if (!rob_.back().written) --waiting_;
+            rob_.pop_back();
+            ++st.squashed;
+        }
+        while (!pending_.empty() && pending_.back() > keep) pending_.pop_back();
+        while (!executing_.empty() && executing_.back() > keep) executing_.pop_back();
+        while (!stores_.empty() && stores_.back() > keep) stores_.pop_back();
+        while (!barriers_.empty() && barriers_.back() > keep) barriers_.pop_back();
         next_seq_ = keep + 1;
         map_.fill(kNone);
-        for (const Entry& r : rob_)
-            if (r.in.rd) map_[r.in.rd] = r.seq;
+        for (size_t k = 0; k < rob_.size(); k++)
+            if (rob_[k].in.rd) map_[rob_[k].in.rd] = rob_[k].seq;
         if (divider_seq_ > keep) divider_free_ = 0;     // the divide in progress was squashed
         redirect(target, why);
     }
@@ -445,11 +475,9 @@ private:
         return {p->seq, 0};
     }
     void issue() {
-        int waiting = 0;                                  // entries holding a reservation station
-        for (const Entry& e : rob_) waiting += !e.written;
         for (int k = 0; k < cfg_.width && !queue_.empty() && queue_.front().ready <= now_; k++) {
             if ((int)rob_.size() >= cfg_.rob_size) { ++st.rob_full; break; }
-            if (waiting >= cfg_.rs_size) { ++st.rs_full; break; }
+            if (waiting_ >= cfg_.rs_size) { ++st.rs_full; break; }
             const Fetched f = queue_.front();
             queue_.pop_front();
             Entry e;
@@ -463,7 +491,10 @@ private:
             if (rob_.empty()) e.gap = front_why_;
             if (e.in.rd) map_[e.in.rd] = e.seq;
             rob_.push_back(e);
-            ++waiting;
+            pending_.push_back(e.seq);
+            if (is_store(e.in.op)) stores_.push_back(e.seq);
+            if (serializes(e.in.op)) barriers_.push_back(e.seq);
+            ++waiting_;
         }
     }
 

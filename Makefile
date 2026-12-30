@@ -16,9 +16,11 @@ build/%-O2.elf: programs/%.c $(RT) runtime/link.ld runtime/rt.h tools/rvcc
 programs: $(patsubst programs/%.c,build/%-O2.elf,$(wildcard programs/*.c))
 test: rvsim
 	sh tests/run.sh
+bench: all
+	sh tools/bench.sh
 clean:
 	rm -rf rvsim build
 zig:
 	python3 -m venv .venv
 	.venv/bin/pip install -q ziglang==0.14.1
-.PHONY: all programs test clean zig
+.PHONY: all programs test bench clean zig

@@ -232,7 +232,36 @@ hundreds of times larger, where its table is cheap.
 The other two new-program sizes (4 and 16 KiB) give the same overall picture: no policy is best on
 both, and all remain far above Belady.
 
-## Planned investigations
+## Simulator speed
+
+How fast the simulator itself runs (`make bench`: three programs, best of three runs each).
+Measured on a 2-core Linux machine with GCC `-O2`; other machines and compilers will differ.
+
+| Out-of-order core, million simulated instructions per second | Width 1 | Width 4 |
+|---|---|---|
+| Before | 1.40 | 1.29 |
+| 1. Reorder buffer in one block of memory, not `std::deque` | 1.80 | 1.81 |
+| 2. Work lists instead of searching the whole buffer each cycle | 3.56 | 3.44 |
+
+About 2.5 to 2.7 times faster. The pipeline, at about 13 million, was not changed.
+
+The same comparison on a MacBook Air (Apple Silicon, Apple clang):
+
+| Million simulated instructions per second | Before | After | Speed-up |
+|---|---|---|---|
+| Out-of-order, width 1 | 2.27 | 5.25 | 2.3x |
+| Out-of-order, width 4 | 2.29 | 5.24 | 2.3x |
+| Pipeline (not changed) | 19.98 | 19.54 | |
+
+* **Found by profiling** (`valgrind --tool=callgrind`): `execute` and the container's indexing
+  took most of the time. Each cycle searched all 64 entries several times.
+* **Behaviour unchanged:** the full report, with per-function cycle breakdowns, is identical
+  before and after for 84 combinations of program and hardware setting.
+* **Tried and dropped:** jumping over cycles in which nothing happens. It changed some cycle
+  counts, and gained little (about 20% at width 1, nothing at width 4).
+* Compiler settings (`-O3`, link-time and profile-guided optimisation) moved the out-of-order
+  speed by under 10%. Profile-guided optimisation made the pipeline about 40% faster.
+
 
 2. **Matrix multiply:** loop order against a bigger cache. Which buys more?
 3. **Linked list against array:** the array half of investigation 3.
