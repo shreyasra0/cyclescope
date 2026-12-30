@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws docs/replacement.png from the tables in RESULTS.md (investigations 6, 7 and 8).
+"""Draws docs/replacement.png from the tables in RESULTS.md (investigations 8 and 9).
 Needs matplotlib:  python3 tools/plot.py"""
 import pathlib
 import matplotlib
@@ -16,13 +16,7 @@ def table(after):
     cells = [[c.replace(" (new)", "").strip(" `*%") for c in line.strip("|").split("|")] for line in lines]
     return {r[0]: dict(zip(cells[0][1:], map(float, r[1:]))) for r in cells[2:]}
 
-# small programs: the tables give percent above Belady, so convert to change against LRU
-first = table("**Results** L2 misses") if "**Results** L2 misses" in text else table("**Results.** L2 misses, percent above Belady")
-second = table("**Results** (8 KiB 8-way, percent above Belady):")
-small = {}
-for name, row in first.items():
-    values = {"DRRIP": row["DRRIP"], "shadow3": second[name]["shadow3"], "SHiP": row["SHiP"]}
-    small[name] = {k: 100 * ((100 + v) / (100 + row["LRU"]) - 1) for k, v in values.items()}
+small = table("Change against LRU with 64-byte lines:")
 traces = table("Change in misses against LRU:")
 
 series = [("DRRIP (published)", "DRRIP", "#257de0"), ("shadow3 (this project)", "shadow3", "#f47230"),
@@ -32,8 +26,8 @@ plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "text.color"
 fig, axes = plt.subplots(2, 1, figsize=(8, 8), dpi=200, sharex=True,
                          gridspec_kw={"height_ratios": [len(small), len(traces)]})
 h = 0.26
-for ax, data, title in [(axes[0], small, "Small C programs, 8 KiB cache"),
-                        (axes[1], traces, "SPEC CPU 2017 traces, 2 MiB cache")]:
+for ax, data, title in [(axes[0], small, "Small C programs, 8 KiB cache, 64-byte lines"),
+                        (axes[1], traces, "SPEC CPU 2017 traces, 2 MiB cache, 64-byte lines")]:
     for k, (label, key, colour) in enumerate(series):
         y = [i + (k - 1) * (h + 0.02) for i in range(len(data))]
         values = [row[key] for row in data.values()]

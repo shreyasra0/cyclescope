@@ -6,22 +6,24 @@ hardware design, and it shows **where every cycle went**.
 It models a five-stage pipeline and an out-of-order core (register renaming, reorder buffer,
 load-store queue with speculation), with branch prediction and two levels of cache.
 
-## Main result: what won on small programs did not win on benchmarks
+## Main result: check the setup before blaming the benchmarks
 
 I compared cache replacement policies twice: on small C programs with an 8 KiB cache, and on
 SPEC CPU 2017 traces with a 2 MiB cache.
 
 ![L2 misses against LRU for three policies, on small programs and on SPEC traces](docs/replacement.png)
 
-* **Small programs:** a design of mine, `shadow3`, was at or near the best on most. It picks
-  between LRU and two other policies by trying all three on sample sets.
 * **SPEC traces:** SHiP, a published policy, had the fewest misses on every trace where the
-  policy mattered, although it was the worst of the three on three of the seven small programs.
-* **The lesson:** a design judged only on programs written for the study can look much better
-  than it is.
+  policy mattered.
+* **Small programs:** a design of mine, `shadow3`, is slightly ahead.
+* **A mistake I found:** at first SHiP looked far worse on the small programs. They used
+  16-byte lines and the traces 64-byte lines. With 64-byte lines for both, SHiP's worst case
+  (a linked list) becomes a tie for best.
+* **Checked against ChampSim:** LRU misses agree within 0.7% on made-up traces. The check also
+  turned up a fault in ChampSim's SRRIP.
 
-Predictions (including the wrong one), all numbers and limits: [RESULTS.md](RESULTS.md),
-investigations 5 to 8.
+Predictions (including the wrong ones), all numbers and limits: [RESULTS.md](RESULTS.md),
+investigations 5 to 9.
 
 ## Try it
 Needs a C++20 compiler, make, git, and a RISC-V C compiler: clang with lld, or Zig, installed
@@ -60,6 +62,12 @@ several large files into `traces/`):
 
     sh tools/traces.sh
 
+One trace per benchmark at four cache sizes, with what the instruction address says about
+reuse, then a summary (the first command only lists what it would download):
+
+    python3 tools/sweep.py
+    python3 tools/sweep.py --run && python3 tools/sweep.py --small && python3 tools/analyze.py
+
 `make bench` measures how fast the simulator itself runs.
 
 To use your own program, put it in `programs/`, run `make`, and pass `build/<name>-O2.elf`.
@@ -93,4 +101,5 @@ Details of the model: [MODEL.md](MODEL.md).
     programs/   C programs to run on it
     runtime/    start-up code and printing for those programs
     tests/      see "How it is checked"
-    tools/      compiler wrapper, chart script
+    tools/      compiler wrapper, chart, trace and ChampSim check scripts
+    results/    measurements written by the scripts

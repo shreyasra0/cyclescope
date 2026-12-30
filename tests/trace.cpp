@@ -49,6 +49,22 @@ int main() {
         check(belady_misses(s.demand, 2048, 16, s.counted_from) == 0, "nor by Belady");
         std::fclose(f);
     }
+    {
+        // Two instructions: one walks a few lines again and again, one never returns to a line.
+        LlcStream s;
+        for (uint64_t i = 0; i < 4000; i++) {
+            s.demand.push_back(i % 8);      s.pcs.push_back(4);
+            s.demand.push_back(1000 + i);   s.pcs.push_back(8);
+        }
+        std::vector<uint8_t> hits;
+        belady_misses(s.demand, 1, 16, 0, &hits);
+        const Features f = features(s, hits);
+        check(f.pcs == 2 && f.pcs90 == 2, "two instructions");
+        check(f.pc_info > 0.99, "the instruction tells reuse from no reuse");
+        for (auto& pc : s.pcs) pc = 4;
+        check(features(s, hits).pc_info == 0.0, "one instruction tells nothing");
+        check(f.reused > 0.49 && f.reused < 0.51, "half the accesses are reused");
+    }
     if (!fails) std::printf("trace study: passed\n");
     return fails != 0;
 }

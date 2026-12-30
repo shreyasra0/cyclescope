@@ -2,6 +2,8 @@
 // Replacement study: run the program once on the reference simulator, record its data
 // accesses, and replay them through an L1 and then through an L2 under each policy.
 #include <cstdio>
+#include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "cache.hpp"
@@ -63,4 +65,25 @@ inline void replacement_study(const std::string& path, const CacheConfig& c) {
         row(policy_name(p), replay(s, l2));
     }
     row("Belady (limit)", best);
+}
+
+// Write the program's data accesses in ChampSim's trace format, one record per access, so
+// the trace study can be run on it. Records that are not accesses are left out.
+inline void dump_trace(const std::string& path, const std::string& out) {
+    Cpu cpu;
+    cpu.reset(load_elf(path, cpu.mem));
+    std::FILE* f = std::fopen(out.c_str(), "wb");
+    if (!f) throw std::runtime_error("cannot write " + out);
+    uint64_t n = 0;
+    cpu.on_access = [&](uint32_t addr, int, bool write) {
+        unsigned char r[64] = {};
+        const uint64_t ip = cpu.access_pc, address = addr;
+        std::memcpy(r, &ip, 8);
+        std::memcpy(r + (write ? 16 : 32), &address, 8);
+        std::fwrite(r, 1, sizeof r, f);
+        ++n;
+    };
+    cpu.run();
+    std::fclose(f);
+    std::fprintf(stderr, "%llu data accesses written to %s\n", (unsigned long long)n, out.c_str());
 }

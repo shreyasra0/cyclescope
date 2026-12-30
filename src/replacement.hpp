@@ -207,7 +207,8 @@ public:
 // Belady's optimum: on a miss in a full set, evict the line whose next use is furthest away.
 // It needs the whole access sequence in advance, so it is a limit and not a design.
 inline uint64_t belady_misses(const std::vector<uint64_t>& stream, unsigned sets, unsigned ways,
-                             size_t count_from = 0) {
+                             size_t count_from = 0, std::vector<uint8_t>* hits = nullptr) {
+    if (hits) hits->assign(stream.size(), 0);
     const size_t never = stream.size();
     std::vector<size_t> next(stream.size(), never);
     std::unordered_map<uint64_t, size_t> later;
@@ -224,7 +225,7 @@ inline uint64_t belady_misses(const std::vector<uint64_t>& stream, unsigned sets
         bool hit = false;
         for (Held& h : s)
             if (h.line == stream[i]) { h.next = next[i]; hit = true; break; }
-        if (hit) continue;
+        if (hit) { if (hits) (*hits)[i] = 1; continue; }
         misses += i >= count_from;
         if (s.size() < ways) { s.push_back({stream[i], next[i]}); continue; }
         size_t far = 0;

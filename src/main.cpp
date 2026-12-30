@@ -38,7 +38,10 @@ static const char* kUsage =
     "replacement study on a ChampSim trace (no program needed):\n"
     "  --trace FILE|-     uncompressed trace; - reads it from a pipe\n"
     "  --warmup M --instructions M      millions (default 20 and 80)\n"
-    "  --llc KIB --llc-ways N           last-level cache (default 2048 and 16)\n"
+    "  --llc KIB[,KIB...] --llc-ways N  last-level cache sizes (default 2048 and 16)\n"
+    "  --trace-l1 KIB --trace-l2 KIB    levels in front of it (default 32 and 256; 0: no L2)\n"
+    "  --csv NAME                       comma-separated rows instead of a table\n"
+    "  --dump-trace FILE  write a program's data accesses as such a trace\n"
     "out-of-order core:\n"
     "  --ooo              use it instead of the five-stage pipeline\n"
     "  --width N          instructions per cycle (default 1)\n"
@@ -88,6 +91,7 @@ struct Options {
     bool check = false, functional = false, stats = false, study = false;
     std::vector<std::string> programs, versus;
     std::string trace;                    // a ChampSim trace to study, "-" for standard input
+    std::string dump;                     // where to write a program's accesses
     TraceConfig tc;
 };
 
@@ -148,7 +152,18 @@ static bool parse(const std::vector<std::string>& args, Options& o) {
         else if (a == "--trace") o.trace = word();
         else if (a == "--warmup") o.tc.warmup = 1'000'000ull * value(0);
         else if (a == "--instructions") o.tc.instructions = 1'000'000ull * value(1);
-        else if (a == "--llc") o.tc.llc_kib = value(1);
+        else if (a == "--llc") {
+            std::istringstream sizes(word());
+            std::vector<int> kib;
+            for (std::string one; std::getline(sizes, one, ',');) kib.push_back(std::atoi(one.c_str()));
+            if (kib.empty() || *std::min_element(kib.begin(), kib.end()) < 1) return false;
+            o.tc.llc_kib = kib[0];
+            o.tc.more_llc_kib.assign(kib.begin() + 1, kib.end());
+        }
+        else if (a == "--trace-l1") o.tc.l1_kib = value(1);
+        else if (a == "--trace-l2") o.tc.l2_kib = value(0);
+        else if (a == "--csv") o.tc.csv = word();
+        else if (a == "--dump-trace") o.dump = word();
         else if (a == "--llc-ways") o.tc.llc_ways = value(1);
         else if (a == "--vs") o.versus.push_back(word());
         else if (!a.empty() && a[0] != '-') o.programs.push_back(a);
@@ -196,6 +211,7 @@ int main(int argc, char** argv) {
             }
             return compare_designs(designs, o.programs) ? 0 : 1;
         }
+        if (!o.dump.empty()) { dump_trace(path, o.dump); return 0; }
         if (o.study) { replacement_study(path, cfg.dcache); return 0; }
         if (o.functional) {
             Cpu cpu;

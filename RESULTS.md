@@ -359,6 +359,8 @@ Change in misses against LRU:
 | SHiP does better here than on the small programs | Held, strongly |
 | On some traces nothing matters | Held: `wrf` misses only on first use |
 
+*(Investigation 9 found that part of this difference comes from the line size.)*
+
 **What this changes.** The ranking from the small programs did not carry over. There SHiP was
 the worst design on three of the seven; here it is the best. `shadow3`, which looked best on the
 small programs, beats DRRIP on three traces and loses to it on `cam4`, and trails SHiP on all.
@@ -370,6 +372,98 @@ apart than the small ones, which is a plausible reason.
 
 **Limits.** Five programs, one region each. Data accesses only, no write-backs, no prefetcher.
 Misses, not cycles.
+
+## Investigation 9: When do small programs give the wrong answer?
+
+Question: the small programs ranked SHiP worst on several workloads, and the SPEC traces
+ranked it best. What property of a workload decides this?
+
+Idea to test: SHiP learns per instruction whether a line will be used again. It can only do
+better than a policy that ignores instructions if the instruction says something about
+reuse. `pc_info` measures that: label each access by whether Belady would keep the line until
+its next use, and take the share of wrong guesses that disappear when guessing per
+instruction instead of once for the whole program.
+
+Method: the same pipeline for both groups (`--dump-trace` writes a small program's accesses
+as a trace). SPEC: one trace per benchmark in the Zenodo record, the first by name, so none
+is picked by hand; LLC of 1, 2, 4 and 8 MiB. Averages are over traces with at least 1 miss per
+thousand instructions under LRU at 2 MiB. `tools/sweep.py` runs it, `tools/analyze.py`
+summarises it.
+
+Predictions. The five-trace results of investigation 8 were already known; no `pc_info`, one
+signature run or wider trace set existed yet:
+
+1. On traces where SHiP has at least 5% fewer misses than DRRIP, giving SHiP one signature for
+   all accesses loses most (over half) of that lead.
+2. Across traces, SHiP's lead over DRRIP rises with `pc_info` (rank correlation 0.5 or more).
+3. The small programs where SHiP did badly have lower `pc_info` than the typical SPEC trace.
+4. Averaged over the wider set, SHiP still has fewer misses than DRRIP and `shadow3` at every
+   cache size.
+
+### Results so far (the SPEC runs are still to do)
+
+**Is the simulator right?** `tools/champsim_check.py` runs the same made-up traces through this
+simulator and through ChampSim, at the same cache geometry. LLC misses:
+
+| Trace | Policy | rvsim | ChampSim | Difference |
+|---|---|---:|---:|---:|
+| loop | LRU | 500000 | 499997 | 0.0% |
+| loop | SRRIP | 500000 | 123612 | -75.3% |
+| loop | DRRIP | 134665 | 170532 | +26.6% |
+| loop | SHiP | 122880 | 122880 | 0.0% |
+| scan_hot | LRU | 105786 | 106060 | +0.3% |
+| scan_hot | SRRIP | 100382 | 102857 | +2.5% |
+| scan_hot | DRRIP | 100836 | 100656 | -0.2% |
+| scan_hot | SHiP | 100157 | 100170 | 0.0% |
+| uniform | LRU | 250257 | 250022 | -0.1% |
+| uniform | SRRIP | 250191 | 244133 | -2.4% |
+| uniform | DRRIP | 245092 | 247359 | +0.9% |
+| uniform | SHiP | 249790 | 250171 | +0.2% |
+| skewed | LRU | 318388 | 320698 | +0.7% |
+| skewed | SRRIP | 303608 | 314259 | +3.5% |
+| skewed | DRRIP | 303345 | 307416 | +1.3% |
+| skewed | SHiP | 297671 | 299541 | +0.6% |
+| phases | LRU | 365958 | 367661 | +0.5% |
+| phases | SRRIP | 312046 | 204805 | -34.4% |
+| phases | DRRIP | 219002 | 220392 | +0.6% |
+| phases | SHiP | 247972 | 280081 | +12.9% |
+
+* **LRU agrees within 0.7%**, so the cache geometry and the counting match.
+* **SRRIP: a fault in ChampSim** (commit 5f0be14). The SRRIP module has no fill hook, and the
+  cache only passes fills on to modules that have one, so a new line is never given its
+  starting value. It keeps the evicted line's value and is the next to go. With the hook added,
+  `loop` gives 499997 (rvsim 500000) and `phases` 315523 (rvsim 312046). The development branch
+  (56f0d18) has an empty fill hook for SRRIP, which by reading the code has the same effect.
+* **DRRIP on `loop`: not explained.** The other four traces agree within 1.3%. The gap on a
+  pure loop stayed after a longer warm-up.
+* **SHiP on `phases`:** ChampSim's SHiP learns from a separate sampler on a few sets; this one
+  learns from every set. That is a different design choice, and probably the reason.
+
+**A correction to investigations 5 to 8.** The small programs used 16-byte lines (the lab's
+setting); the SPEC traces use 64-byte lines. The same programs, 8 KiB 8-way, changing only the
+line size. Change against LRU with 64-byte lines:
+
+| Program | DRRIP | shadow3 | SHiP |
+|---|---:|---:|---:|
+| thrash | -50% | -58% | -58% |
+| scan | -8% | -9% | -17% |
+| Matrix multiply | -35% | -38% | -29% |
+| Quicksort | +13% | +3% | +6% |
+| Linked list | -18% | -21% | -21% |
+| search | -7% | -10% | -8% |
+| hash | -1% | -2% | -1% |
+
+With 16-byte lines SHiP was the worst of these three on matrix multiply, quicksort and the
+linked list. With 64-byte lines that is true only of matrix multiply. The linked list goes from
+SHiP's worst case (+57%) to a tie for best (-21%). So much of "small programs misled" was one
+setting that differed between the two experiments, which I had not controlled.
+
+**What the instruction address tells.** With the same pipeline for both groups, `pc_info` is
+0.98 for `scan`, 0.29 for quicksort and 0.03 or less for the other five. On `scan`, SHiP with
+one signature has 47% more misses than LRU instead of 17% fewer: there the address is
+everything. On the other six, taking the address away changes little or even helps. A known
+weakness of `pc_info`, noticed before the SPEC runs: it counts only changed guesses, so it
+reads 0 when instructions differ in how often their lines are reused but all stay below half.
 
 ## Planned investigations
 
