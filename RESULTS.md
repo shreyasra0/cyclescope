@@ -171,11 +171,73 @@ each set.
 LRU loses the table as soon as the table and the scan together exceed the 8 ways. SRRIP keeps it
 up to about three times that length, and fails once the scan is long enough to age the table out.
 
+## Investigation 6: can one policy get DRRIP's gains without the linked list's loss?
+
+**Two candidates.** *Three-way dueling* (`duel3`): DRRIP's sample sets, plus a third group that
+runs LRU; the other sets follow whichever group misses least. *SHiP*: a table remembers, for each
+load or store instruction, whether the lines it brings in get reused, and lines from instructions
+whose lines do not are inserted as "reuse far off".
+
+**Predictions, written before running** (percent above Belady, 8-way):
+* `duel3` brings the linked list close to LRU (within a few points of 20.5) and stays close to
+  DRRIP on `thrash` and matrix multiply, a little worse because more sets are samples.
+* SHiP does **not** fix the linked list. It changes where a line is inserted, and the list's
+  problem is what a hit does to a line.
+* SHiP helps `thrash` and matrix multiply less reliably than DRRIP.
+
+**Results.** L2 misses, percent above Belady (8 KiB, 8-way). `search` (binary searches) and
+`hash` (counting by key) were written after both designs were finished, and neither design was
+changed afterwards.
+
+| Program | LRU | DRRIP | `duel3` | SHiP |
+|---|---|---|---|---|
+| `thrash` | 170.5 | 19.4 | 24.3 | **14.3** |
+| `scan` | 21.4 | 11.2 | 8.9 | **0.8** |
+| Matrix multiply | 79.0 | **9.4** | 11.8 | 32.5 |
+| Quicksort | **18.7** | 29.4 | 21.7 | 35.0 |
+| Linked list | **20.5** | 64.6 | 24.1 | 88.8 |
+| `search` (new) | 63.9 | 54.9 | 63.9 | **53.4** |
+| `hash` (new) | 78.3 | 72.3 | 77.2 | **70.9** |
+
+Change in cycles against LRU, out-of-order core of width 4:
+
+| Program | DRRIP | `duel3` | SHiP |
+|---|---|---|---|
+| `thrash` | -33% | -32% | -36% |
+| `scan` | -7% | -6% | -11% |
+| Matrix multiply | -23% | -22% | -18% |
+| Quicksort | +3% | +1% | +4% |
+| Linked list | +28% | +2% | +44% |
+| `search` | -3% | 0% | -3% |
+| `hash` | 0% | 0% | -1% |
+| **Worst case** | **+28%** | **+2%** | **+44%** |
+
+**Predictions against results.** All three held. `duel3` fixes most of the linked list's loss
+(24.1 against LRU's 20.5) and keeps nearly all of DRRIP's gain. SHiP makes the list worse, and
+loses much of the gain on matrix multiply while beating DRRIP on `thrash` and `scan`.
+
+**Where `duel3` fails: `search`.** It ties LRU although SRRIP and DRRIP do better. Binary search
+probes the middle, then quarters, which are power-of-two distances apart, so they fall in the
+same cache set: set 0 alone has 38% of the misses. That set is one of the two that `duel3`
+reserves for sampling LRU, so it is stuck with LRU whatever wins elsewhere. Its misses there
+(17,513 against SRRIP's 15,172) account for the whole gap. Comparing miss counts from different
+sample sets assumes the sets behave alike, and with 64 sets they do not. DRRIP's samples have the
+same weakness; on this program set 0 happens to sample SRRIP.
+
+**Storage** for the 512-line cache, beyond the data and tags: DRRIP 2 bits per line and one
+counter (about 130 bytes); `duel3` also needs LRU order, 5 bits per line (about 320 bytes); SHiP
+12 to 13 bits per line and a 1024-entry table (about 1.2 KiB). SHiP was designed for caches
+hundreds of times larger, where its table is cheap.
+
+The other two new-program sizes (4 and 16 KiB) give the same overall picture: no policy is best on
+both, and all remain far above Belady.
+
 ## Planned investigations
 
 2. **Matrix multiply:** loop order against a bigger cache. Which buys more?
 3. **Linked list against array:** the array half of investigation 3.
-4. **Replacement, next step:** can one policy get DRRIP's gains without the linked list's loss?
+4. **Sample sets:** choose them so that one busy set cannot decide or block the duel, and test
+   again on programs not used to design the change.
 5. **A program where speculation goes wrong,** and a predictor for which loads should wait.
 
 ## Outline of the final write-up

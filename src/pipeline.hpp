@@ -137,7 +137,8 @@ private:
     int penalty(Served s) const {
         return s == Served::L1 ? 0 : s == Served::L2 ? cfg_.l2_penalty : cfg_.memory_penalty;
     }
-    int data_access(uint32_t addr, int size, bool write) {
+    int data_access(uint32_t addr, int size, bool write, uint32_t pc) {
+        dcache_.pc = pc;
         const uint32_t block = cfg_.dcache.block;
         int cost = 0;
         // an access that crosses a line boundary touches both lines
@@ -162,12 +163,12 @@ private:
     // buffer; loads that depend on the line wait until the store is done.
     void store_access(uint32_t addr, int size, uint32_t pc) {
         if (cfg_.write_buffer == 0 || cfg_.perfect_dcache) {
-            freeze(kDCache, pc, data_access(addr, size, true));
+            freeze(kDCache, pc, data_access(addr, size, true, pc));
             return;
         }
         retire_stores();
         if ((int)buffer_.size() >= cfg_.write_buffer) wait_until(buffer_.front().done, kStoreBuffer, pc);
-        const int cost = data_access(addr, size, true);
+        const int cost = data_access(addr, size, true, pc);
         const uint64_t start = buffer_.empty() ? st.cycles : buffer_.back().done;
         buffer_.push_back({addr, size, cost > 0, start + 1 + cost});
     }
@@ -188,7 +189,7 @@ private:
                 if (p.missed && p.addr / block == addr / block) filling = p.done;   // line still on its way
         if (overlap) wait_until(overlap, kStoreBuffer, pc);
         if (filling) wait_until(filling, kDCache, pc);
-        freeze(kDCache, pc, data_access(addr, size, false));
+        freeze(kDCache, pc, data_access(addr, size, false, pc));
     }
     void drain(uint32_t pc) {
         if (!buffer_.empty()) wait_until(buffer_.back().done, kStoreBuffer, pc);
@@ -357,6 +358,7 @@ private:
                 const bool fault = s.pc % 4 != 0 || s.pc > mem.size() - 4;
                 int cost = 0;
                 if (!fetch_paid_ && !fault) {
+                    icache_.pc = s.pc;
                     const Served served = icache_.read(s.pc);
                     ++st.fetches;
                     if (served != Served::L1) ++st.i_l1_misses;

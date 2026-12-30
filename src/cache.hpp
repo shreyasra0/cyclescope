@@ -233,10 +233,12 @@ class Cache {
         if (first.wrote_back) l2_->write_back(first.victim);
         if (first.hit) return Served::L1;
         const bool stays_out = write && !allocate_;    // the store goes on to the L2
-        return l2_->access(line, stays_out).hit ? Served::L2 : Served::Memory;
+        return l2_->access(line, stays_out, true, pc).hit ? Served::L2 : Served::Memory;
     }
 
 public:
+    uint32_t pc = 0;   // the instruction making the next access (for SHiP)
+
     // share: a cache whose L2 this one should use instead of its own
     explicit Cache(const CacheConfig& c, bool write_allocate = false, const Cache* share = nullptr)
         : c_(c.block, c.l1_ways, c.l1_kib, c.l2_ways, c.l2_kib, share ? share->c_.l2() : nullptr),

@@ -25,7 +25,7 @@ static const char* kUsage =
     "  --write-allocate   a write miss loads the line\n"
     "  --shared-l2        one L2 for instructions and data\n"
     "  --l2-ways N        L2 associativity (default 4)\n"
-    "  --l2-policy rr|lru|plru|srrip|drrip   non-exclusive L2 with this replacement\n"
+    "  --l2-policy rr|lru|plru|srrip|drrip|duel3|ship   non-exclusive L2 with this replacement\n"
     "  --cache-study      compare every replacement policy, and Belady's optimum\n"
     "out-of-order core:\n"
     "  --ooo              use it instead of the five-stage pipeline\n"
@@ -109,7 +109,8 @@ int main(int argc, char** argv) {
         else if (a == "--l2-policy") {
             const std::string v = i + 1 < argc ? argv[++i] : "";
             const std::pair<const char*, Policy> names[] = {{"rr", Policy::RoundRobin}, {"lru", Policy::LRU},
-                {"plru", Policy::TreePLRU}, {"srrip", Policy::SRRIP}, {"drrip", Policy::DRRIP}};
+                {"plru", Policy::TreePLRU}, {"srrip", Policy::SRRIP}, {"drrip", Policy::DRRIP},
+                {"duel3", Policy::Duel3}, {"ship", Policy::SHiP}};
             Policy p = Policy::Lab;
             for (const auto& [name, q] : names) if (v == name) p = q;
             if (p == Policy::Lab) { std::fputs(kUsage, stderr); return 2; }

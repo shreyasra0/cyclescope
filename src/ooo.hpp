@@ -140,7 +140,8 @@ private:
     int penalty(Served s) const {
         return s == Served::L1 ? 0 : s == Served::L2 ? cfg_.l2_penalty : cfg_.memory_penalty;
     }
-    int access(uint32_t addr, int size, bool write) {
+    int access(uint32_t addr, int size, bool write, uint32_t pc) {
+        dcache_.pc = pc;
         const uint32_t block = cfg_.dcache.block;
         int cost = 0;
         for (uint32_t line = addr / block; line <= (addr + size - 1) / block; line++) {
@@ -180,11 +181,11 @@ private:
                 const int n = size_of(op);
                 if (cfg_.write_buffer && !cfg_.perfect_dcache) {
                     if ((int)buffer_.size() >= cfg_.write_buffer) break;
-                    const int cost = access(h.address, n, true);
+                    const int cost = access(h.address, n, true, h.pc);
                     const uint64_t start = buffer_.empty() ? now_ : buffer_.back().done;
                     buffer_.push_back({h.address, n, cost > 0, start + 1 + cost});
                 } else {
-                    if (h.store_ready == kNone) h.store_ready = now_ + access(h.address, n, true);
+                    if (h.store_ready == kNone) h.store_ready = now_ + access(h.address, n, true, h.pc);
                     if (now_ < h.store_ready) break;
                 }
                 mem.store(h.address, n, h.store);
@@ -364,7 +365,7 @@ private:
                     if (p.missed && p.addr / cfg_.dcache.block == line) wait = std::max(wait, p.done - now_);
             auto f = filling_.find(line);
             if (f != filling_.end() && f->second > now_) wait = std::max(wait, f->second - now_);
-            const int cost = access(addr, n, false);
+            const int cost = access(addr, n, false, e.pc);
             if (cost > 0) {
                 filling_[line] = now_ + cost;
                 misses_.push_back(now_ + cost);
@@ -474,6 +475,7 @@ private:
         for (int k = 0; k < cfg_.width && (int)queue_.size() < 2 * cfg_.width; k++) {
             const bool fault = pc_ % 4 != 0 || pc_ > mem.size() - 4;
             if (k == 0 && !fetch_paid_ && !fault) {
+                icache_.pc = pc_;
                 const int cost = cfg_.perfect_icache ? 0 : penalty(icache_.read(pc_));
                 if (cost > 0) {
                     fetch_wait_ = cost - 1;

@@ -81,9 +81,9 @@ done
 # the timing model and the trace-driven study must count the same L2 misses
 for n in sort matmul list; do
     ./rvsim --cache-study --l2-ways 8 build/$n-O2.elf > build/$n.study
-    for pair in lru:LRU srrip:SRRIP drrip:DRRIP; do
+    for pair in lru:LRU srrip:SRRIP drrip:DRRIP duel3:three-way ship:SHiP; do
         a=$(./rvsim --stats --l2-ways 8 --write-allocate --l2-policy ${pair%:*} build/$n-O2.elf | awk '$1=="l2misses" {print $2}')
-        b=$(awk -v p=${pair#*:} '$1==p {print $2}' build/$n.study)
+        b=$(awk -v p=${pair#*:} '$1==p {print ($1=="three-way") ? $3 : $2}' build/$n.study)
         [ "$a" = "$b" ] || { echo "FAIL $n ${pair#*:}: pipeline $a misses, study $b"; fail=$((fail+1)); }
     done
 done

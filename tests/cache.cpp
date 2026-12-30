@@ -75,6 +75,20 @@ int main() {
     check(misses(Policy::LRU, 4, scan) == 8, "LRU loses the working set to a scan");
     check(misses(Policy::SRRIP, 4, scan) == 6, "SRRIP keeps the working set through a scan");
 
+    // too few sets to take samples: the duel is plain LRU
+    check(misses(Policy::Duel3, 4, scan) == misses(Policy::LRU, 4, scan), "duel3 without samples is LRU");
+    {
+        // SHiP: after instruction 0x100 has brought in lines that were never reused, its lines
+        // go in as "far off"; another instruction's still go in as usual
+        Level l(1, 4, 256, Policy::SHiP);
+        for (uint32_t x = 0; x < 6; x++) l.access(x, false, true, 0x100);
+        l.access(20, false, true, 0x100);
+        int far = 0, near = 0;
+        for (unsigned w = 0; w < 4; w++) far += l.rrpv(0, w) == 3;
+        l.access(21, false, true, 0x200);
+        for (unsigned w = 0; w < 4; w++) near += l.rrpv(0, w) == 2;
+        check(far >= 1 && near >= 1, "SHiP inserts by instruction");
+    }
     std::mt19937 g(3);
     for (int trial = 0; trial < 300; trial++) {
         std::vector<uint32_t> s(12);
@@ -86,7 +100,8 @@ int main() {
         std::vector<uint32_t> s(4000);
         for (auto& x : s) x = g() % (16 + trial);
         const uint64_t opt = belady_misses(s, 4, 4);
-        for (Policy p : {Policy::RoundRobin, Policy::LRU, Policy::TreePLRU, Policy::SRRIP, Policy::DRRIP}) {
+        for (Policy p : {Policy::RoundRobin, Policy::LRU, Policy::TreePLRU, Policy::SRRIP, Policy::DRRIP,
+                         Policy::Duel3, Policy::SHiP}) {
             Level l(1, 4, 64, p);                                // 1 KiB, 4-way, 64 B: 4 sets
             uint64_t m = 0;
             for (uint32_t x : s) m += !l.access(x, false).hit;

@@ -13,6 +13,7 @@
 struct L2Stream {
     uint64_t accesses = 0;
     std::vector<uint32_t> demand;                  // L1 misses
+    std::vector<uint32_t> pcs;                     // and the instruction behind each
     struct Back { size_t after; uint32_t line; };  // dirty L1 victims
     std::vector<Back> backs;
 };
@@ -26,7 +27,7 @@ inline L2Stream record(const std::string& path, const CacheConfig& c) {
         for (uint32_t line = addr / c.block; line <= (addr + size - 1) / c.block; line++) {
             ++s.accesses;
             const Level::Result r = l1.access(line, write);
-            if (!r.hit) s.demand.push_back(line);
+            if (!r.hit) { s.demand.push_back(line); s.pcs.push_back(cpu.access_pc); }
             if (r.wrote_back) s.backs.push_back({s.demand.size(), r.victim});
         }
     };
@@ -38,7 +39,7 @@ inline uint64_t replay(const L2Stream& s, Level& l2) {
     uint64_t misses = 0;
     size_t b = 0;
     for (size_t i = 0; i < s.demand.size(); i++) {
-        misses += !l2.access(s.demand[i], false).hit;
+        misses += !l2.access(s.demand[i], false, true, s.pcs[i]).hit;
         for (; b < s.backs.size() && s.backs[b].after == i + 1; b++) l2.write_back(s.backs[b].line);
     }
     return misses;
@@ -56,7 +57,7 @@ inline void replacement_study(const std::string& path, const CacheConfig& c) {
         std::printf("  %-18s %10llu %9.1f%% %11.1f%%\n", name, (unsigned long long)m,
                     s.demand.empty() ? 0.0 : 100.0 * m / s.demand.size(), best ? 100.0 * ((double)m / best - 1) : 0.0);
     };
-    for (Policy p : {Policy::RoundRobin, Policy::LRU, Policy::TreePLRU, Policy::SRRIP, Policy::DRRIP}) {
+    for (Policy p : {Policy::RoundRobin, Policy::LRU, Policy::TreePLRU, Policy::SRRIP, Policy::DRRIP, Policy::Duel3, Policy::SHiP}) {
         if (p == Policy::TreePLRU && (shape.ways() & (shape.ways() - 1) || shape.ways() > 32)) continue;
         Level l2(c.l2_kib, c.l2_ways, c.block, p);
         row(policy_name(p), replay(s, l2));

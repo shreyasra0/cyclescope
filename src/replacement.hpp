@@ -7,14 +7,15 @@
 #include <vector>
 
 // Lab: the exclusive two-level cache from the cache lab, not handled here.
-enum class Policy { Lab, RoundRobin, LRU, TreePLRU, SRRIP, DRRIP };
+enum class Policy { Lab, RoundRobin, LRU, TreePLRU, SRRIP, DRRIP, Duel3, SHiP };
 inline const char* policy_name(Policy p) {
-    static const char* n[] = {"lab (exclusive)", "round-robin", "LRU", "tree pseudo-LRU", "SRRIP", "DRRIP"};
+    static const char* n[] = {"lab (exclusive)", "round-robin", "LRU", "tree pseudo-LRU", "SRRIP", "DRRIP", "three-way duel", "SHiP"};
     return n[(int)p];
 }
 
 class Level {
-    struct Line { bool valid = false, dirty = false; uint32_t line = 0; uint64_t used = 0; int rrpv = 3; };
+    struct Line { bool valid = false, dirty = false; uint32_t line = 0; uint64_t used = 0; int rrpv = 3;
+                  uint16_t sig = 0; bool reused = false; };   // sig and reused: SHiP only
     unsigned sets_, ways_;
     Policy policy_;
     std::vector<Line> lines_;                 // sets_ x ways_
@@ -23,6 +24,26 @@ class Level {
     uint64_t clock_ = 0;
     int psel_ = 512;                          // DRRIP: above the middle means SRRIP is missing more
     unsigned fills_ = 0;
+    unsigned group_misses_[3] = {};           // Duel3: recent misses of the LRU, SRRIP and BRRIP leaders
+    static constexpr unsigned kSigs = 1024;
+    std::vector<uint8_t> reuse_;              // SHiP: 3-bit counter per signature
+    static uint16_t signature(uint32_t pc) { return (pc >> 2) % kSigs; }
+
+    // Duel3: the rule this set uses for a miss: 0 = LRU, 1 = SRRIP, 2 = BRRIP
+    int rule(unsigned set) {
+        const unsigned period = sets_ >= 64 ? 32 : sets_ >= 6 ? sets_ / 2 : 0;
+        if (!period) return 0;
+        const unsigned k = set % period;
+        if (k < 3) {                           // a sample set: count its miss
+            if (++group_misses_[k] >= 1024)
+                for (unsigned& m : group_misses_) m /= 2;
+            return (int)k;
+        }
+        int best = 0;
+        for (int r = 1; r < 3; r++)
+            if (group_misses_[r] < group_misses_[best]) best = r;
+        return best;
+    }
 
     // DRRIP set dueling: a few sets always use SRRIP, a few always BRRIP, the rest follow
     int leader(unsigned set) const {
@@ -43,11 +64,13 @@ class Level {
             }
         }
     }
-    unsigned victim(unsigned set) {
+    unsigned victim(unsigned set, int duel) {
         Line* s = &lines_[set * ways_];
         for (unsigned w = 0; w < ways_; w++)
             if (!s[w].valid) return w;
-        switch (policy_) {
+        Policy how = policy_;
+        if (how == Policy::Duel3) how = duel == 0 ? Policy::LRU : Policy::SRRIP;
+        switch (how) {
             case Policy::RoundRobin: case Policy::Lab: {
                 const unsigned w = next_[set];
                 next_[set] = (w + 1) % ways_;
@@ -69,7 +92,7 @@ class Level {
                 }
                 return low;
             }
-            case Policy::SRRIP: case Policy::DRRIP:
+            case Policy::SRRIP: case Policy::DRRIP: case Policy::Duel3: case Policy::SHiP:
                 while (true) {                 // first line predicted to be reused furthest away
                     for (unsigned w = 0; w < ways_; w++)
                         if (s[w].rrpv == 3) return w;
@@ -78,7 +101,9 @@ class Level {
         }
         return 0;
     }
-    int insertion_rrpv(unsigned set) {
+    int insertion_rrpv(unsigned set, int duel, uint16_t sig) {
+        if (policy_ == Policy::Duel3) return duel == 2 && ++fills_ % 32 != 0 ? 3 : 2;
+        if (policy_ == Policy::SHiP) return reuse_[sig] == 0 ? 3 : 2;
         if (policy_ != Policy::DRRIP) return 2;
         const int l = leader(set);
         if (l == 1 && psel_ < 1023) ++psel_;   // a miss in an SRRIP leader
@@ -101,6 +126,7 @@ public:
         lines_.resize((size_t)sets_ * ways_);
         next_.resize(sets_);
         tree_.resize(sets_);
+        reuse_.assign(kSigs, 1);
     }
     unsigned sets() const { return sets_; }
     unsigned ways() const { return ways_; }
@@ -113,23 +139,29 @@ public:
             if (lines_[set * ways_ + w].valid && lines_[set * ways_ + w].line == line) return true;
         return false;
     }
-    // Look up a line and fill it on a miss unless allocate is false.
-    Result access(uint32_t line, bool write, bool allocate = true) {
+    // Look up a line and fill it on a miss unless allocate is false. pc: the instruction
+    // asking, which only SHiP looks at.
+    Result access(uint32_t line, bool write, bool allocate = true, uint32_t pc = 0) {
         const unsigned set = line % sets_;
         for (unsigned w = 0; w < ways_; w++) {
             Line& l = lines_[set * ways_ + w];
             if (l.valid && l.line == line) {
                 l.dirty = l.dirty || write;
                 l.rrpv = 0;
+                l.reused = true;
+                if (policy_ == Policy::SHiP && reuse_[l.sig] < 7) ++reuse_[l.sig];
                 touch(set, w);
                 return {true};
             }
         }
         if (!allocate) return {};
-        const unsigned w = victim(set);
+        const int duel = policy_ == Policy::Duel3 ? rule(set) : 0;
+        const unsigned w = victim(set, duel);
         Line& l = lines_[set * ways_ + w];
         Result r{false, l.valid && l.dirty, l.valid, l.line};
-        l = {true, write, line, 0, insertion_rrpv(set)};
+        if (policy_ == Policy::SHiP && l.valid && !l.reused && reuse_[l.sig] > 0) --reuse_[l.sig];
+        const uint16_t sig = signature(pc);
+        l = {true, write, line, 0, insertion_rrpv(set, duel, sig), sig, false};
         touch(set, w);
         return r;
     }

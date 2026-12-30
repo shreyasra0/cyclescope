@@ -50,10 +50,11 @@ The default caches are very small, so programs spend much of their time on data 
     ./rvsim --cache-study build/matmul-O2.elf                  # every policy, and Belady's optimum
     ./rvsim --ooo --l2-policy drrip --write-allocate build/matmul-O2.elf   # cycles with one policy
 
-By default the hierarchy is the lab's: exclusive, round-robin. `--l2-policy rr|lru|plru|srrip|drrip`
+By default the hierarchy is the lab's: exclusive, round-robin. `--l2-policy rr|lru|plru|srrip|drrip|duel3|ship`
 switches to a non-exclusive L2 (lines are filled into both levels; the L1 stays round-robin and
 write-back) with that policy. `--l2-ways` and `--l2` set its shape. `--cache-study` looks at data
-accesses in program order and assumes write-allocate; Belady's optimum needs the whole access
+accesses in program order and assumes write-allocate. `duel3` is DRRIP's set dueling with LRU as a
+third choice, and `ship` predicts reuse from the instruction that asks for the line. Belady's optimum needs the whole access
 sequence in advance, so it exists only there.
 
 Defaults: width 1, 64-entry reorder buffer, 16 reservation stations, 1 load per cycle,

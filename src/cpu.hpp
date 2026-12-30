@@ -46,6 +46,7 @@ public:
     uint64_t instructions = 0;
     std::string output;          // everything the program wrote
     std::function<void(uint32_t, int, bool)> on_access;   // data accesses: address, size, write
+    uint32_t access_pc = 0;                               // the instruction making that access
 
     void reset(uint32_t entry) {
         pc = entry;
@@ -98,11 +99,13 @@ private:
     void set(unsigned r, uint32_t v) { rf_.writeRF(r, v); }
     uint32_t read(uint32_t addr, int n) {
         const uint32_t v = mem.load(addr, n);
+        access_pc = pc;
         if (on_access) on_access(addr, n, false);
         return v;
     }
     void write(uint32_t addr, int n, uint32_t v) {
         mem.store(addr, n, v);
+        access_pc = pc;
         if (on_access) on_access(addr, n, true);
     }
     // the two system calls a test program needs, with Linux RISC-V numbers
