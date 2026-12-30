@@ -1,3 +1,4 @@
 rvsim
 build/
 .venv/
+traces/

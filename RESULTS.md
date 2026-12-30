@@ -262,11 +262,76 @@ The same comparison on a MacBook Air (Apple Silicon, Apple clang):
 * Compiler settings (`-O3`, link-time and profile-guided optimisation) moved the out-of-order
   speed by under 10%. Profile-guided optimisation made the pipeline about 40% faster.
 
+## Investigation 7: fixing the sample sets (`shadow3`)
+
+**Design.** `duel3` compares misses from different sets and locks each sample set to one policy.
+`shadow3` keeps extra tag arrays (no data) that run LRU, SRRIP and BRRIP side by side on the
+**same** one-in-eight sets, and every real set follows the one with fewest recent misses. The
+sampled sets are numbers 3, 11, 19, ..., chosen to leave out set 0, where `search` is busiest.
+
+**Predictions, written before running** (8 KiB 8-way, percent above Belady):
+* The linked list stays near LRU (within 5 points of 20.5); `thrash` and matrix multiply are
+  within 5 points of `duel3`.
+* `search` improves on `duel3`'s 63.9 only if the sampled sets prefer SRRIP even though they
+  are quiet ones. Less certain.
+* The design is now frozen. The benchmark traces that follow are its fair test.
+
+**Results** (8 KiB 8-way, percent above Belady):
+
+| Program | LRU | DRRIP | `duel3` | `shadow3` |
+|---|---|---|---|---|
+| `thrash` | 170.5 | 19.4 | 24.3 | **14.5** |
+| `scan` | 21.4 | 11.2 | **8.9** | 13.0 |
+| Matrix multiply | 79.0 | 9.4 | 11.8 | **7.4** |
+| Quicksort | **18.7** | 29.4 | 21.7 | 24.3 |
+| Linked list | **20.5** | 64.6 | 24.1 | **20.5** |
+| `search` | 63.9 | **54.9** | 63.9 | 55.5 |
+| `hash` | 78.3 | 72.3 | 77.2 | **68.2** |
+
+Cycles against LRU on the 4-wide core: `thrash` -35%, matrix multiply -25%, `scan` -1%,
+quicksort +1%, linked list 0%, `search` -1%, `hash` 0%.
+
+* The predictions held: the list is level with LRU, `thrash` and matrix multiply beat `duel3`,
+  and `search` gains. It is worse than `duel3` on `scan` and quicksort, which was not predicted.
+* Its worst case in cycles against LRU is +1.4%, against +2.3% for `duel3` and +28.5% for DRRIP.
+
+**How much the choice of sampled sets matters** (percent above Belady):
+
+| Sampled sets | `search` | `scan` | Other five |
+|---|---|---|---|
+| every 8th from 3 (chosen) | 55.5 | 13.0 | |
+| every 8th from 0 | 50.9 | 13.6 | within 2 points |
+| every 8th from 5 | 58.8 | 12.3 | of the chosen |
+| every 4th from 1 | 62.2 | 13.0 | setting |
+| every 16th from 3 | 60.4 | 9.5 | |
+
+`search` still depends on which sets are sampled, because one set holds so much of its traffic.
+The sampling was not changed after seeing this.
+
+**Cost.** For 8 of 64 sets, three tag arrays of 8 entries each: 192 extra tags beside the 512
+real ones, a large overhead for a cache this small. In a cache with thousands of sets the same
+few dozen sampled sets would be a small fraction.
+
+## Investigation 8: benchmark traces at realistic sizes
+
+**Setup.** ChampSim traces of SPEC programs, data accesses only, through a 32 KiB L1 and a
+256 KiB L2 into a 2 MiB 16-way last-level cache; 20 million instructions of warm-up, then 80
+million counted. No design has been changed to suit them. Before any trace was run, two sizes
+were set for large caches: `shadow3` samples at most 32 sets, and SHiP gets its published
+16,384-entry table. Neither changes any result above.
+
+**Predictions, written before running:**
+* No policy is best on every trace.
+* Belady is far below all of them on traces that miss a lot.
+* `shadow3` is within 5% of the better of LRU and DRRIP in misses on every trace.
+* SHiP does better here than on the small programs, relative to DRRIP.
+* On some traces nothing matters: the data fits, or almost nothing is ever reused.
+
+## Planned investigations
 
 2. **Matrix multiply:** loop order against a bigger cache. Which buys more?
 3. **Linked list against array:** the array half of investigation 3.
-4. **Sample sets:** choose them so that one busy set cannot decide or block the duel, and test
-   again on programs not used to design the change.
+4. **Benchmark traces:** the frozen designs at realistic sizes (`--trace`).
 5. **A program where speculation goes wrong,** and a predictor for which loads should wait.
 
 ## Outline of the final write-up

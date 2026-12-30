@@ -7,14 +7,14 @@
 #include <vector>
 
 // Lab: the exclusive two-level cache from the cache lab, not handled here.
-enum class Policy { Lab, RoundRobin, LRU, TreePLRU, SRRIP, DRRIP, Duel3, SHiP };
+enum class Policy { Lab, RoundRobin, LRU, TreePLRU, SRRIP, DRRIP, Duel3, SHiP, Shadow3, BRRIP };   // BRRIP: used by Shadow3 only
 inline const char* policy_name(Policy p) {
-    static const char* n[] = {"lab (exclusive)", "round-robin", "LRU", "tree pseudo-LRU", "SRRIP", "DRRIP", "three-way duel", "SHiP"};
+    static const char* n[] = {"lab (exclusive)", "round-robin", "LRU", "tree pseudo-LRU", "SRRIP", "DRRIP", "three-way duel", "SHiP", "shadow duel", "BRRIP"};
     return n[(int)p];
 }
 
 class Level {
-    struct Line { bool valid = false, dirty = false; uint32_t line = 0; uint64_t used = 0; int rrpv = 3;
+    struct Line { bool valid = false, dirty = false; uint64_t line = 0; uint64_t used = 0; int rrpv = 3;
                   uint16_t sig = 0; bool reused = false; };   // sig and reused: SHiP only
     unsigned sets_, ways_;
     Policy policy_;
@@ -25,9 +25,28 @@ class Level {
     int psel_ = 512;                          // DRRIP: above the middle means SRRIP is missing more
     unsigned fills_ = 0;
     unsigned group_misses_[3] = {};           // Duel3: recent misses of the LRU, SRRIP and BRRIP leaders
-    static constexpr unsigned kSigs = 1024;
+    unsigned signatures_ = 1024;              // 16384 in a large cache, as SHiP was published
     std::vector<uint8_t> reuse_;              // SHiP: 3-bit counter per signature
-    static uint16_t signature(uint32_t pc) { return (pc >> 2) % kSigs; }
+    // Shadow3: tag arrays running each rule on the sampled sets, and their recent misses
+    static constexpr unsigned kEvery = 8, kFirst = 3, kMostSampled = 32;
+    std::vector<Level> shadows_;
+    unsigned every_ = kEvery, first_ = kFirst;
+
+    // Show the access to the shadows, then answer with the rule all real sets should use.
+    int shadow_rule(uint64_t line, unsigned set) {
+        if (set % every_ == first_) {
+            const uint64_t sampled = sets_ / every_;
+            const uint64_t there = line / sets_ * sampled + set / every_;   // same tag, smaller cache
+            for (int r = 0; r < 3; r++)
+                if (!shadows_[r].access(there, false).hit && ++group_misses_[r] >= 1024)
+                    for (unsigned& m : group_misses_) m /= 2;
+        }
+        int best = 0;
+        for (int r = 1; r < 3; r++)
+            if (group_misses_[r] < group_misses_[best]) best = r;
+        return best;
+    }
+    uint16_t signature(uint32_t pc) const { return (pc >> 2) % signatures_; }
 
     // Duel3: the rule this set uses for a miss: 0 = LRU, 1 = SRRIP, 2 = BRRIP
     int rule(unsigned set) {
@@ -69,7 +88,7 @@ class Level {
         for (unsigned w = 0; w < ways_; w++)
             if (!s[w].valid) return w;
         Policy how = policy_;
-        if (how == Policy::Duel3) how = duel == 0 ? Policy::LRU : Policy::SRRIP;
+        if (how == Policy::Duel3 || how == Policy::Shadow3) how = duel == 0 ? Policy::LRU : Policy::SRRIP;
         switch (how) {
             case Policy::RoundRobin: case Policy::Lab: {
                 const unsigned w = next_[set];
@@ -93,6 +112,7 @@ class Level {
                 return low;
             }
             case Policy::SRRIP: case Policy::DRRIP: case Policy::Duel3: case Policy::SHiP:
+            case Policy::Shadow3: case Policy::BRRIP:
                 while (true) {                 // first line predicted to be reused furthest away
                     for (unsigned w = 0; w < ways_; w++)
                         if (s[w].rrpv == 3) return w;
@@ -102,7 +122,8 @@ class Level {
         return 0;
     }
     int insertion_rrpv(unsigned set, int duel, uint16_t sig) {
-        if (policy_ == Policy::Duel3) return duel == 2 && ++fills_ % 32 != 0 ? 3 : 2;
+        if (policy_ == Policy::Duel3 || policy_ == Policy::Shadow3) return duel == 2 && ++fills_ % 32 != 0 ? 3 : 2;
+        if (policy_ == Policy::BRRIP) return ++fills_ % 32 == 0 ? 2 : 3;
         if (policy_ == Policy::SHiP) return reuse_[sig] == 0 ? 3 : 2;
         if (policy_ != Policy::DRRIP) return 2;
         const int l = leader(set);
@@ -114,10 +135,10 @@ class Level {
     }
 
 public:
-    struct Result { bool hit = false, wrote_back = false, evicted = false; uint32_t victim = 0; };
+    struct Result { bool hit = false, wrote_back = false, evicted = false; uint64_t victim = 0; };
 
-    Level(unsigned kib, unsigned ways, unsigned block, Policy policy) : ways_(ways), policy_(policy) {
-        const unsigned total = kib * 1024 / block;
+    Level(double kib, unsigned ways, unsigned block, Policy policy) : ways_(ways), policy_(policy) {
+        const unsigned total = (unsigned)(kib * 1024 / block);
         if (ways_ == 0) ways_ = total;                  // fully associative
         sets_ = total / ways_;
         if (!sets_) throw std::runtime_error("cache has no sets: too many ways for its size");
@@ -126,14 +147,21 @@ public:
         lines_.resize((size_t)sets_ * ways_);
         next_.resize(sets_);
         tree_.resize(sets_);
-        reuse_.assign(kSigs, 1);
+        if (sets_ >= 1024) signatures_ = 16384;
+        reuse_.assign(signatures_, 1);
+        if (policy == Policy::Shadow3) {
+            if (sets_ < kEvery) { every_ = 1; first_ = 0; }          // tiny cache: sample every set
+            else if (sets_ / kEvery > kMostSampled) every_ = sets_ / kMostSampled;
+            for (Policy p : {Policy::LRU, Policy::SRRIP, Policy::BRRIP})
+                shadows_.emplace_back(sets_ / every_ * ways_ * block / 1024.0, ways_, block, p);
+        }
     }
     unsigned sets() const { return sets_; }
     unsigned ways() const { return ways_; }
     // the way that would be replaced next, and a line's re-reference value: for tests
     int rrpv(unsigned set, unsigned way) const { return lines_[set * ways_ + way].rrpv; }
 
-    bool contains(uint32_t line) const {
+    bool contains(uint64_t line) const {
         const unsigned set = line % sets_;
         for (unsigned w = 0; w < ways_; w++)
             if (lines_[set * ways_ + w].valid && lines_[set * ways_ + w].line == line) return true;
@@ -141,8 +169,9 @@ public:
     }
     // Look up a line and fill it on a miss unless allocate is false. pc: the instruction
     // asking, which only SHiP looks at.
-    Result access(uint32_t line, bool write, bool allocate = true, uint32_t pc = 0) {
+    Result access(uint64_t line, bool write, bool allocate = true, uint32_t pc = 0) {
         const unsigned set = line % sets_;
+        const int chosen = policy_ == Policy::Shadow3 ? shadow_rule(line, set) : 0;
         for (unsigned w = 0; w < ways_; w++) {
             Line& l = lines_[set * ways_ + w];
             if (l.valid && l.line == line) {
@@ -155,7 +184,7 @@ public:
             }
         }
         if (!allocate) return {};
-        const int duel = policy_ == Policy::Duel3 ? rule(set) : 0;
+        const int duel = policy_ == Policy::Duel3 ? rule(set) : policy_ == Policy::Shadow3 ? chosen : 0;
         const unsigned w = victim(set, duel);
         Line& l = lines_[set * ways_ + w];
         Result r{false, l.valid && l.dirty, l.valid, l.line};
@@ -166,7 +195,7 @@ public:
         return r;
     }
     // A dirty line arriving from the level above: it does not count as a use.
-    void write_back(uint32_t line) {
+    void write_back(uint64_t line) {
         const unsigned set = line % sets_;
         for (unsigned w = 0; w < ways_; w++) {
             Line& l = lines_[set * ways_ + w];
@@ -177,16 +206,17 @@ public:
 
 // Belady's optimum: on a miss in a full set, evict the line whose next use is furthest away.
 // It needs the whole access sequence in advance, so it is a limit and not a design.
-inline uint64_t belady_misses(const std::vector<uint32_t>& stream, unsigned sets, unsigned ways) {
+inline uint64_t belady_misses(const std::vector<uint64_t>& stream, unsigned sets, unsigned ways,
+                             size_t count_from = 0) {
     const size_t never = stream.size();
     std::vector<size_t> next(stream.size(), never);
-    std::unordered_map<uint32_t, size_t> later;
+    std::unordered_map<uint64_t, size_t> later;
     for (size_t i = stream.size(); i-- > 0;) {
         auto it = later.find(stream[i]);
         if (it != later.end()) next[i] = it->second;
         later[stream[i]] = i;
     }
-    struct Held { uint32_t line; size_t next; };
+    struct Held { uint64_t line; size_t next; };
     std::vector<std::vector<Held>> cache(sets);
     uint64_t misses = 0;
     for (size_t i = 0; i < stream.size(); i++) {
@@ -195,7 +225,7 @@ inline uint64_t belady_misses(const std::vector<uint32_t>& stream, unsigned sets
         for (Held& h : s)
             if (h.line == stream[i]) { h.next = next[i]; hit = true; break; }
         if (hit) continue;
-        ++misses;
+        misses += i >= count_from;
         if (s.size() < ways) { s.push_back({stream[i], next[i]}); continue; }
         size_t far = 0;
         for (size_t w = 1; w < s.size(); w++)

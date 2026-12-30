@@ -51,6 +51,16 @@ Run one design with one policy (the setting behind the chart):
     ./rvsim --ooo --width 4 --loads speculate --write-allocate --write-buffer 8 \
             --l2-ways 8 --l2-policy duel3 build/matmul-O2.elf
 
+Compare several designs, on one program or many. The options given directly are the baseline, and
+each `--vs` adds to them:
+
+    ./rvsim --ooo --vs "--width 4" --vs "--width 4 --loads speculate" build/matmul-O2.elf build/list-O2.elf
+
+Study the replacement policies on standard benchmark traces at realistic cache sizes (downloads
+several large files into `traces/`):
+
+    sh tools/traces.sh
+
 `make bench` measures how fast the simulator itself runs.
 
 To use your own program, put it in `programs/`, run `make`, and pass `build/<name>-O2.elf`.

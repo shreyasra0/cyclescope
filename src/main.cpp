@@ -1,13 +1,19 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <iterator>
+#include <sstream>
 #include <string>
+#include <vector>
+#include "compare.hpp"
 #include "cpu.hpp"
 #include "elf.hpp"
 #include "ooo.hpp"
 #include "pipeline.hpp"
 #include "report.hpp"
 #include "study.hpp"
+#include "trace.hpp"
 
 static const char* kUsage =
     "usage: rvsim [options] program.elf\n"
@@ -25,8 +31,14 @@ static const char* kUsage =
     "  --write-allocate   a write miss loads the line\n"
     "  --shared-l2        one L2 for instructions and data\n"
     "  --l2-ways N        L2 associativity (default 4)\n"
-    "  --l2-policy rr|lru|plru|srrip|drrip|duel3|ship   non-exclusive L2 with this replacement\n"
+    "  --l2-policy rr|lru|plru|srrip|drrip|duel3|shadow3|ship   non-exclusive L2 with this replacement\n"
     "  --cache-study      compare every replacement policy, and Belady's optimum\n"
+    "comparing designs (several programs allowed):\n"
+    "  --vs \"OPTIONS\"     another design: these options on top of the others. Repeatable.\n"
+    "replacement study on a ChampSim trace (no program needed):\n"
+    "  --trace FILE|-     uncompressed trace; - reads it from a pipe\n"
+    "  --warmup M --instructions M      millions (default 20 and 80)\n"
+    "  --llc KIB --llc-ways N           last-level cache (default 2048 and 16)\n"
     "out-of-order core:\n"
     "  --ooo              use it instead of the five-stage pipeline\n"
     "  --width N          instructions per cycle (default 1)\n"
@@ -71,49 +83,59 @@ static int simulate(Core& core, const std::string& path, bool check, bool stats)
     return core.exit_code;
 }
 
-int main(int argc, char** argv) {
-    Config cfg;
-    bool check = false, functional = false, stats = false, ooo = false, study = false;
-    std::string path;
-    for (int i = 1; i < argc; i++) {
-        const std::string a = argv[i];
+struct Options {
+    Design design;                        // cfg and ooo
+    bool check = false, functional = false, stats = false, study = false;
+    std::vector<std::string> programs, versus;
+    std::string trace;                    // a ChampSim trace to study, "-" for standard input
+    TraceConfig tc;
+};
+
+// Apply command-line words to the options. Returns false on anything not understood.
+static bool parse(const std::vector<std::string>& args, Options& o) {
+    Config& cfg = o.design.cfg;
+    const size_t argc = args.size();
+    for (size_t i = 0; i < argc; i++) {
+        const std::string& a = args[i];
+        bool bad = false;
         auto value = [&](int min) {
-            const int v = i + 1 < argc ? std::atoi(argv[++i]) : -1;
-            if (v < min) { std::fprintf(stderr, "rvsim: bad value for %s\n", a.c_str()); std::exit(2); }
+            const int v = i + 1 < argc ? std::atoi(args[++i].c_str()) : -1;
+            if (v < min) { std::fprintf(stderr, "rvsim: bad value for %s\n", a.c_str()); bad = true; return min; }
             return v;
         };
-        if (a == "--check") check = true;
-        else if (a == "--functional") functional = true;
-        else if (a == "--stats") stats = true;
+        auto word = [&]() { return i + 1 < argc ? args[++i] : std::string(); };
+        if (a == "--check") o.check = true;
+        else if (a == "--functional") o.functional = true;
+        else if (a == "--stats") o.stats = true;
         else if (a == "--no-predictor") cfg.predictor.enabled = false;
         else if (a == "--perfect-icache") cfg.perfect_icache = true;
         else if (a == "--perfect-dcache") cfg.perfect_dcache = true;
         else if (a == "--write-buffer") cfg.write_buffer = value(0);
         else if (a == "--write-allocate") cfg.write_allocate = true;
         else if (a == "--shared-l2") cfg.shared_l2 = true;
-        else if (a == "--ooo") ooo = true;
+        else if (a == "--ooo") o.design.ooo = true;
         else if (a == "--width") cfg.width = value(1);
         else if (a == "--rob") cfg.rob_size = value(1);
         else if (a == "--rs") cfg.rs_size = value(1);
         else if (a == "--mem-ports") cfg.mem_ports = value(1);
         else if (a == "--mshrs") cfg.mshrs = value(1);
         else if (a == "--loads") {
-            const std::string v = i + 1 < argc ? argv[++i] : "";
+            const std::string v = word();
             if (v == "strict") cfg.loads = LoadPolicy::Strict;
             else if (v == "wait") cfg.loads = LoadPolicy::Wait;
             else if (v == "speculate") cfg.loads = LoadPolicy::Speculate;
-            else { std::fputs(kUsage, stderr); return 2; }
+            else return false;
         }
-        else if (a == "--cache-study") study = true;
+        else if (a == "--cache-study") o.study = true;
         else if (a == "--l2-ways") cfg.icache.l2_ways = cfg.dcache.l2_ways = value(1);
         else if (a == "--l2-policy") {
-            const std::string v = i + 1 < argc ? argv[++i] : "";
+            const std::string v = word();
             const std::pair<const char*, Policy> names[] = {{"rr", Policy::RoundRobin}, {"lru", Policy::LRU},
                 {"plru", Policy::TreePLRU}, {"srrip", Policy::SRRIP}, {"drrip", Policy::DRRIP},
-                {"duel3", Policy::Duel3}, {"ship", Policy::SHiP}};
+                {"duel3", Policy::Duel3}, {"ship", Policy::SHiP}, {"shadow3", Policy::Shadow3}};
             Policy p = Policy::Lab;
             for (const auto& [name, q] : names) if (v == name) p = q;
-            if (p == Policy::Lab) { std::fputs(kUsage, stderr); return 2; }
+            if (p == Policy::Lab) return false;
             cfg.icache.l2_policy = cfg.dcache.l2_policy = p;
         }
         else if (a == "--l1") cfg.icache.l1_kib = cfg.dcache.l1_kib = value(1);
@@ -123,13 +145,59 @@ int main(int argc, char** argv) {
         else if (a == "--mem-penalty") cfg.memory_penalty = value(0);
         else if (a == "--mul") cfg.mul_latency = value(1);
         else if (a == "--div") cfg.div_latency = value(1);
-        else if (a[0] != '-' && path.empty()) path = a;
-        else { std::fputs(kUsage, stderr); return 2; }
+        else if (a == "--trace") o.trace = word();
+        else if (a == "--warmup") o.tc.warmup = 1'000'000ull * value(0);
+        else if (a == "--instructions") o.tc.instructions = 1'000'000ull * value(1);
+        else if (a == "--llc") o.tc.llc_kib = value(1);
+        else if (a == "--llc-ways") o.tc.llc_ways = value(1);
+        else if (a == "--vs") o.versus.push_back(word());
+        else if (!a.empty() && a[0] != '-') o.programs.push_back(a);
+        else return false;
+        if (bad) return false;
     }
-    if (path.empty()) { std::fputs(kUsage, stderr); return 2; }
+    return true;
+}
+
+int main(int argc, char** argv) {
+    Options o;
+    if (!parse({argv + 1, argv + argc}, o) || (o.programs.empty() && o.trace.empty()) || (o.versus.empty() && o.programs.size() > 1)) {
+        std::fputs(kUsage, stderr);
+        return 2;
+    }
+    if (!o.trace.empty()) {
+        try { trace_study(o.trace, o.tc); return 0; }
+        catch (const std::exception& e) { std::fprintf(stderr, "rvsim: %s\n", e.what()); return 1; }
+    }
+    const std::string path = o.programs[0];
+    Config& cfg = o.design.cfg;
     try {
-        if (study) { replacement_study(path, cfg.dcache); return 0; }
-        if (functional) {
+        if (!o.versus.empty()) {
+            // the options given directly are the baseline; each --vs adds to them
+            std::vector<Design> designs{o.design};
+            std::string base;
+            for (int i = 1; i < argc; i++) {
+                const std::string w = argv[i];
+                if (w == "--vs") ++i;
+                else if (std::find(o.programs.begin(), o.programs.end(), w) == o.programs.end())
+                    base += (base.empty() ? "" : " ") + w;
+            }
+            designs[0].name = base.empty() ? "(defaults)" : base;
+            for (const std::string& text : o.versus) {
+                std::istringstream in(text);
+                std::vector<std::string> words{std::istream_iterator<std::string>(in), {}};
+                Options extra;
+                extra.design = o.design;
+                if (!parse(words, extra) || !extra.programs.empty() || !extra.versus.empty()) {
+                    std::fprintf(stderr, "rvsim: cannot read the design \"%s\"\n", text.c_str());
+                    return 2;
+                }
+                extra.design.name = text;
+                designs.push_back(extra.design);
+            }
+            return compare_designs(designs, o.programs) ? 0 : 1;
+        }
+        if (o.study) { replacement_study(path, cfg.dcache); return 0; }
+        if (o.functional) {
             Cpu cpu;
             cpu.reset(load_elf(path, cpu.mem));
             cpu.run();
@@ -137,12 +205,12 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "[%llu instructions, exit code %d]\n", (unsigned long long)cpu.instructions, cpu.exit_code);
             return cpu.exit_code;
         }
-        if (ooo) {
+        if (o.design.ooo) {
             OutOfOrder core(cfg);
-            return simulate(core, path, check, stats);
+            return simulate(core, path, o.check, o.stats);
         }
         Pipeline pipe(cfg);
-        return simulate(pipe, path, check, stats);
+        return simulate(pipe, path, o.check, o.stats);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "rvsim: %s\n", e.what());
         return 1;

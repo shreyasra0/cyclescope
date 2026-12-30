@@ -57,6 +57,8 @@ ${CXX:-c++} -std=c++20 -O2 tests/random.cpp -o build/random 2>build/random.log |
 ./build/random || fail=$((fail+1))
 ${CXX:-c++} -std=c++20 -O2 tests/cache.cpp -o build/cachetest
 ./build/cachetest || fail=$((fail+1))
+${CXX:-c++} -std=c++20 -O2 tests/trace.cpp -o build/tracetest
+./build/tracetest || fail=$((fail+1))
 ${CXX:-c++} -std=c++20 -O2 tests/ooo_timing.cpp -o build/ooo_timing
 ./build/ooo_timing || fail=$((fail+1))
 
@@ -81,11 +83,19 @@ done
 # the timing model and the trace-driven study must count the same L2 misses
 for n in sort matmul list; do
     ./rvsim --cache-study --l2-ways 8 build/$n-O2.elf > build/$n.study
-    for pair in lru:LRU srrip:SRRIP drrip:DRRIP duel3:three-way ship:SHiP; do
+    for pair in lru:LRU srrip:SRRIP drrip:DRRIP duel3:three-way ship:SHiP shadow3:shadow; do
         a=$(./rvsim --stats --l2-ways 8 --write-allocate --l2-policy ${pair%:*} build/$n-O2.elf | awk '$1=="l2misses" {print $2}')
-        b=$(awk -v p=${pair#*:} '$1==p {print ($1=="three-way") ? $3 : $2}' build/$n.study)
+        b=$(awk -v p=${pair#*:} '$1==p {print ($1=="three-way" || $1=="shadow") ? $3 : $2}' build/$n.study)
         [ "$a" = "$b" ] || { echo "FAIL $n ${pair#*:}: pipeline $a misses, study $b"; fail=$((fail+1)); }
     done
 done
 echo "cache study: compared with the pipeline on 3 programs"
+# the comparison must report the same cycles as running each design by itself
+./rvsim --ooo --vs "--width 4" --vs "--l2-policy drrip" build/list-O2.elf > build/compare.txt || fail=$((fail+1))
+for design in "" "--width 4" "--l2-policy drrip"; do
+    c=$(./rvsim --ooo $design build/list-O2.elf | awk '$2=="cycles," {print $1}')
+    grep -q " $c " build/compare.txt || { echo "FAIL compare: $c cycles for '$design' not in the table"; fail=$((fail+1)); }
+done
+if ./rvsim --vs "--nonsense" build/list-O2.elf >/dev/null 2>&1; then echo "FAIL compare: bad design accepted"; fail=$((fail+1)); fi
+echo "design comparison: checked"
 [ $fail -eq 0 ] && echo PASS
